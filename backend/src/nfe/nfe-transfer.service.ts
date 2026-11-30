@@ -1638,7 +1638,10 @@ export class NfeTransferService {
         return c;
       })
       .join('')
-      .replace(/ {2,}/g, ' ');
+      .replace(/ {2,}/g, ' ')
+      // TString não aceita espaço no começo nem no fim: " VILA PONTAL" no
+      // bairro do cadastro derrubou a NF-e 1048 (LP-002533, 30/11) com 225.
+      .trim();
     return dentroDoCharset
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
