@@ -1252,7 +1252,13 @@ export class PickOrdersService {
         if (!endereco && via.logradouro) endereco = via.logradouro;
         codMun = String(via.ibge || '').replace(/\D/g, '');
       }
-    } catch { /* ViaCEP fora → sem cMun, a emissão acusa */ }
+    } catch { /* ViaCEP fora → cai no IBGE abaixo */ }
+    if (codMun.length !== 7 && cidade && uf) {
+      // ViaCEP fora do ar: o código vem do IBGE pela cidade+UF do pedido.
+      // Sem isto a etiqueta saía SEM NOTA (LP-002486, 30/11).
+      codMun = await this.correios.codigoIbgeDoMunicipio(cidade, uf);
+      if (codMun) this.logger.log(`[nfe-envio] pedido ${order.wcOrderNumber || order.id}: ViaCEP sem código IBGE — usado o do IBGE por cidade (${cidade}/${uf} → ${codMun})`);
+    }
 
     return {
       dest: { cpfCnpj, nome, endereco, numero: numero || 'S/N', bairro, cidade, uf, cep, codMun },

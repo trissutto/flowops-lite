@@ -67,7 +67,18 @@ export class CorreiosService {
     const cep = String(cepRaw || '').replace(/\D/g, '');
     if (cep.length !== 8) throw new BadRequestException('CEP inválido (8 dígitos).');
     try {
-      const r = await axios.get(`https://viacep.com.br/ws/${cep}/json/`, { timeout: 8000, validateStatus: () => true });
+      // Uma segunda tentativa quando o ViaCEP não responde (timeout/5xx): sem
+      // ele a NF-e do envio sai sem cMun e a etiqueta vai sem nota (LP-002486,
+      // 30/11). "CEP não existe" (erro:true) não repete.
+      let r: any;
+      for (let tentativa = 1; tentativa <= 2; tentativa++) {
+        try {
+          r = await axios.get(`https://viacep.com.br/ws/${cep}/json/`, { timeout: 8000, validateStatus: () => true });
+          if (r.status < 500) break;
+        } catch (e) {
+          if (tentativa === 2) throw e;
+        }
+      }
       if (r.status >= 200 && r.status < 300 && r.data && !r.data.erro) {
         return {
           cep,
@@ -82,6 +93,39 @@ export class CorreiosService {
       return { erro: 'CEP não encontrado' };
     } catch (e: any) {
       return { erro: e?.message || 'falha ao buscar CEP' };
+    }
+  }
+
+  /** Municípios por UF da API do IBGE — muda quase nunca, cache do processo. */
+  private municipiosPorUf = new Map<string, Map<string, string>>();
+
+  /**
+   * Código IBGE (7 díg) do município pelo NOME + UF — rede de segurança da
+   * NF-e do envio quando o ViaCEP está fora (LP-002486, 30/11: etiqueta saiu
+   * sem nota por "código IBGE do município"). Nome comparado sem acento e sem
+   * caixa. Não achou → '' (a emissão acusa, como antes). Nunca lança.
+   */
+  async codigoIbgeDoMunicipio(cidade: string, uf: string): Promise<string> {
+    const UF = String(uf || '').trim().toUpperCase();
+    const norm = (s: string) =>
+      String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase();
+    const alvo = norm(cidade);
+    if (UF.length !== 2 || !alvo) return '';
+    try {
+      let mapa = this.municipiosPorUf.get(UF);
+      if (!mapa) {
+        const r = await axios.get(
+          `https://servicodados.ibge.gov.br/api/v1/localidades/estados/${UF}/municipios`,
+          { timeout: 10000, validateStatus: () => true },
+        );
+        if (r.status < 200 || r.status >= 300 || !Array.isArray(r.data)) return '';
+        mapa = new Map(r.data.map((m: any) => [norm(m?.nome), String(m?.id || '').replace(/\D/g, '')]));
+        this.municipiosPorUf.set(UF, mapa);
+      }
+      const cod = mapa.get(alvo) || '';
+      return cod.length === 7 ? cod : '';
+    } catch {
+      return '';
     }
   }
 
