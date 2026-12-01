@@ -63,6 +63,15 @@ interface RealignmentItem {
 
 type ViewMode = 'pending' | 'sent';
 
+/** Texto do erro pra tela: o backend responde JSON ({message}) e a caixa
+ *  mostrava o corpo cru (REM-2026-003402, 01/12). */
+function textoDoErro(e: any): string {
+  const m = e?.body?.message;
+  if (Array.isArray(m)) return m.join(' · ');
+  if (typeof m === 'string' && m) return m;
+  return String(e?.message || '').replace(/^\d+:\s*/, '');
+}
+
 /** Formata ISO → HH:MM no fuso local. */
 function formatTime(iso: string | null | undefined): string {
   if (!iso) return '';
@@ -2426,7 +2435,7 @@ function EnvioDaRemessa({
       // Correios (com Etiqueta + NF) — recarrega as listas.
       if (forcar) onMudou?.();
     } catch (e: any) {
-      setMsg({ tipo: 'erro', texto: e?.message?.replace(/^\d+:\s*/, '') || 'Falha ao gerar o envio' });
+      setMsg({ tipo: 'erro', texto: textoDoErro(e) || 'Falha ao gerar o envio' });
     } finally {
       setOcupado(null);
     }
@@ -2465,7 +2474,7 @@ function EnvioDaRemessa({
       });
       onMudou?.();
     } catch (e: any) {
-      setMsg({ tipo: 'erro', texto: e?.message?.replace(/^\d+:\s*/, '') || 'Falha ao reabrir' });
+      setMsg({ tipo: 'erro', texto: textoDoErro(e) || 'Falha ao reabrir' });
     } finally {
       setOcupado(null);
     }
@@ -2478,13 +2487,19 @@ function EnvioDaRemessa({
       const r = await api<any>(`/realignment/shipments/${shipmentId}`);
       setConteudo(Array.isArray(r?.items) ? r.items : []);
     } catch (e: any) {
-      setMsg({ tipo: 'erro', texto: e?.message?.replace(/^\d+:\s*/, '') || 'Falha ao abrir o conteúdo' });
+      setMsg({ tipo: 'erro', texto: textoDoErro(e) || 'Falha ao abrir o conteúdo' });
     } finally {
       setOcupado(null);
     }
   }
 
   async function baixarDocs() {
+    // Sem envio gerado não existe etiqueta pra baixar — o backend respondia
+    // 400 e a tela mostrava o JSON cru (REM-2026-003402, 01/12). Diz o passo.
+    if (!rastreio && !jaTemEtiqueta) {
+      setMsg({ tipo: 'erro', texto: 'Primeiro clique em "Gerar envio Correios" — a etiqueta só existe depois dele. Aí o "Etiqueta + NF" imprime as duas juntas.' });
+      return;
+    }
     setOcupado('docs');
     setMsg(null);
     try {
@@ -2501,7 +2516,7 @@ function EnvioDaRemessa({
         texto: r?.temNota ? 'PDF baixado (etiqueta + DANFE).' : 'PDF baixado (só a etiqueta — DANFE não disponível).',
       });
     } catch (e: any) {
-      setMsg({ tipo: 'erro', texto: e?.message?.replace(/^\d+:\s*/, '') || 'Falha ao baixar' });
+      setMsg({ tipo: 'erro', texto: textoDoErro(e) || 'Falha ao baixar' });
     } finally {
       setOcupado(null);
     }
@@ -2595,7 +2610,7 @@ function EnvioDaRemessa({
                   });
                   onMudou?.();
                 } catch (e: any) {
-                  setMsg({ tipo: 'erro', texto: e?.message?.replace(/^\d+:\s*/, '') || 'Falha ao reprocessar' });
+                  setMsg({ tipo: 'erro', texto: textoDoErro(e) || 'Falha ao reprocessar' });
                 } finally {
                   setOcupado(null);
                 }
