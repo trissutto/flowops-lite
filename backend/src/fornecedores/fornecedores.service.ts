@@ -92,25 +92,33 @@ export class FornecedoresService {
     return { duplicado: existentes.length > 0, existentes };
   }
 
+  /**
+   * Próximo código da faixa 90.000+. A linha da sequência é `categoria_sequence`
+   * (`tipo`, `lastSeq`) — a mesma do grupo/subgrupo. Até 01/12/2026 este método
+   * gravava colunas que a tabela nunca teve (`base`/`proximo`/`teto`) e TODO
+   * "Novo fornecedor" voltava 500. O maior código já gravado na faixa entra na
+   * conta: sequência e tabela não podem divergir e fundir dois fornecedores.
+   */
   private async proximoCodigo(): Promise<number> {
     return this.prisma.$transaction(async (tx: any) => {
       const cur = await tx.categoriaSequence.findUnique({ where: { tipo: 'fornecedor' } });
-      const proximo = cur ? Number(cur.proximo) + 1 : FornecedoresService.BASE;
+      const maior = await tx.wincredFornecedor.aggregate({
+        where: { codigo: { gte: FornecedoresService.BASE } },
+        _max: { codigo: true },
+      });
+      const ultimo = Math.max(
+        FornecedoresService.BASE - 1,
+        Number(cur?.lastSeq ?? 0) || 0,
+        Number(maior?._max?.codigo ?? 0) || 0,
+      );
+      const proximo = ultimo + 1;
       if (proximo >= FornecedoresService.TETO) {
         throw new BadRequestException('sequência de fornecedor chegou ao teto');
       }
       if (cur) {
-        await tx.categoriaSequence.update({ where: { tipo: 'fornecedor' }, data: { proximo } });
+        await tx.categoriaSequence.update({ where: { tipo: 'fornecedor' }, data: { lastSeq: proximo } });
       } else {
-        await tx.categoriaSequence.create({
-          data: {
-            tipo: 'fornecedor',
-            base: FornecedoresService.BASE,
-            proximo,
-            teto: FornecedoresService.TETO,
-            seedFonte: 'medido 01/08/2026: fornecedores.CODIGO max 10.526, int(11)',
-          },
-        });
+        await tx.categoriaSequence.create({ data: { tipo: 'fornecedor', lastSeq: proximo } });
       }
       return proximo;
     });
