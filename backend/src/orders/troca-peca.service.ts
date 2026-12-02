@@ -218,7 +218,7 @@ export class TrocaPecaService {
      * que ela faz com o `assignedStoreId` — o re-roteamento cirúrgico acha a
      * peça POR ELE.
      */
-    const cardDoItem = cardDaPeca((order.pickOrders || []) as any[], item as any);
+    const cardDoItem = cardDaPeca((order.pickOrders || []) as any[], item as any, order.items);
     const temIrmaoAvancado = ((order.pickOrders || []) as any[]).some(
       (c: any) => !CARD_ATIVO.includes(String(c.status)),
     );
@@ -757,6 +757,10 @@ export class TrocaPecaService {
             store: { select: { code: true, name: true } },
           },
         },
+        // Peça sem loja só é do card único quando NENHUMA peça tem loja
+        // (`cardDaPeca`, 02/12 — ON-001517). Peça cancelada fica sem loja e
+        // não conta.
+        items: { where: { cancelledAt: null }, select: { id: true, assignedStoreId: true } },
       },
     });
     if (!order) throw new NotFoundException('Pedido não encontrado no banco local.');
@@ -775,7 +779,7 @@ export class TrocaPecaService {
    * Montado uma vez e usado pro bloqueio E pro aviso do preview.
    */
   private async contextoDaTroca(order: any, item: any): Promise<TrocaCtx> {
-    const card = cardDaPeca((order.pickOrders || []) as any[], item);
+    const card = cardDaPeca((order.pickOrders || []) as any[], item, order.items);
 
     /**
      * Bipes DESTA peça, separados em dois destinos. O scan congela o SKU (o

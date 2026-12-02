@@ -55,15 +55,40 @@ export const PEDIDO_FECHADO = ['delivered', 'cancelled'];
  * loja monta a lista dele); quando a peça está sem dono, só dá pra afirmar
  * alguma coisa se o pedido tiver UM card só — o mesmo `soUmaLoja` que o
  * `pick-orders.service` usa pra mostrar item sem loja no card.
+ *
+ * ⚠️ E SÓ SE NENHUMA PEÇA DO PEDIDO TIVER LOJA (02/12/2026 — ON-001517). O
+ * carimbo `assignedStoreId` só falta em TODAS as peças no pedido de loja única
+ * que nunca foi dividido. Se alguma peça tem loja, o carimbo está valendo, e a
+ * peça sem ele é ÓRFÃ de verdade — não do único card que sobrou. No ON-001517
+ * o vestido foi movido pra Limeira e as duas blusas ficaram sem loja (sem
+ * estoque); a troca de uma blusa achou que ela era "do card de Limeira",
+ * estornou o bipe do VESTIDO, apagou o card e re-roteou só o vestido — e a
+ * tela do pedido pintava as blusas como "São José · Separada" enquanto o card
+ * da loja (que lê o carimbo) mostrava 1 peça de 3.
  */
 export function cardDaPeca<T extends CardDaTroca>(
   cards: T[] | null | undefined,
   item: { assignedStoreId?: string | null } | null | undefined,
+  /** Peças do pedido (vivas). Sem a lista, vale a regra antiga. */
+  pecasDoPedido?: Array<{ assignedStoreId?: string | null }> | null,
 ): T | null {
   const lista = cards ?? [];
   const dono = item?.assignedStoreId;
   if (dono) return lista.find((c) => c.storeId === dono) ?? null;
-  return lista.length === 1 ? lista[0] : null;
+  if (lista.length !== 1) return null;
+  return orfaEhDoCardUnico(pecasDoPedido) ? lista[0] : null;
+}
+
+/**
+ * Peça sem loja pertence ao card único do pedido? Só quando NENHUMA peça do
+ * pedido tem loja (pedido de loja única, nunca dividido). Mesma régua pra
+ * troca de peça e pra tela do pedido (`listByWcOrderId`).
+ */
+export function orfaEhDoCardUnico(
+  pecasDoPedido?: Array<{ assignedStoreId?: string | null }> | null,
+): boolean {
+  if (!pecasDoPedido) return true;
+  return !pecasDoPedido.some((p) => !!p?.assignedStoreId);
 }
 
 /**

@@ -1,4 +1,4 @@
-import { avisoDaTroca, bipesDaTroca, bloqueioDaTroca, cardDaPeca, motivoDeBloqueioDaTroca } from './troca-bloqueio';
+import { avisoDaTroca, bipesDaTroca, bloqueioDaTroca, cardDaPeca, motivoDeBloqueioDaTroca, orfaEhDoCardUnico } from './troca-bloqueio';
 
 /**
  * A TRAVA DA TROCA — testes da régua que decide se ESTA peça ainda pode ser
@@ -195,6 +195,23 @@ describe('pode trocar esta peça?', () => {
 
     test('loja atribuída sem card correspondente: de ninguém', () => {
       expect(cardDaPeca(cards, { assignedStoreId: 'store-z' })).toBeNull();
+    });
+
+    test('pedido de loja única (nenhuma peça com loja): a sem loja é do card único', () => {
+      const pecas = [{ assignedStoreId: null }, { assignedStoreId: null }];
+      expect(cardDaPeca([cards[0]], { assignedStoreId: null }, pecas)?.id).toBe('card-a');
+    });
+
+    test('ON-001517: outra peça TEM loja → a sem loja é órfã, não do card que sobrou', () => {
+      // vestido em Limeira (card único), blusas sem loja
+      const pecas = [{ assignedStoreId: 'store-a' }, { assignedStoreId: null }, { assignedStoreId: null }];
+      expect(cardDaPeca([cards[0]], { assignedStoreId: null }, pecas)).toBeNull();
+      expect(orfaEhDoCardUnico(pecas)).toBe(false);
+    });
+
+    test('a peça com loja continua achando o card dela', () => {
+      const pecas = [{ assignedStoreId: 'store-a' }, { assignedStoreId: null }];
+      expect(cardDaPeca([cards[0]], { assignedStoreId: 'store-a' }, pecas)?.id).toBe('card-a');
     });
   });
 });

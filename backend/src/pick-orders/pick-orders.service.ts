@@ -30,6 +30,7 @@ import { pedidoOnlineEmAndamento, situacaoPedidoOnline } from '../common/situaca
 import { transportadoraParaCliente } from '../common/transportadora-cliente';
 import { JuntadaService } from './juntada.service';
 import { outrosCardsDaLoja, pecaDoCard, whereDoCard } from '../common/itens-do-card';
+import { orfaEhDoCardUnico } from '../common/troca-bloqueio';
 import { mensagemPedidoIncompleto, pecasSemLoja, travaPedidoIncompletoLigada } from '../common/pedido-incompleto';
 import {
   LABEL_CONGELADO,
@@ -4346,7 +4347,11 @@ export class PickOrdersService {
         pickOrderId: true,
       },
     });
-    const soUmaLoja = rows.length === 1;
+    // Peça sem loja só é do card único quando NENHUMA peça do pedido tem loja
+    // (02/12 — ON-001517): com o vestido movido pra uma loja e as blusas sem
+    // loja, esta tela pintava as blusas como "do card" e o card da loja, que
+    // lê o carimbo, mostrava 1 peça de 3.
+    const soUmaLoja = rows.length === 1 && orfaEhDoCardUnico(itens);
     // BIPE É PROVA (26/08 — flagra do ON-000106): o fallback antigo atribuía
     // toda peça SEM loja ao card único — inclusive quando o card já tinha
     // ENVIADO e a peça órfã era efeito de um remove/swap posterior. A tela
