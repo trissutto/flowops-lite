@@ -743,6 +743,7 @@ export default function PedidoDetailPage() {
   const [juntarBusy, setJuntarBusy] = useState<string | null>(null);
   const [juntarErro, setJuntarErro] = useState<string | null>(null);
   const [desfazendoJuntada, setDesfazendoJuntada] = useState(false);
+  const [criandoCardAncora, setCriandoCardAncora] = useState(false);
   const loadJuntada = () => {
     if (!wcId) return;
     api<JuntadaInfo>(`/orders/wc/${wcId}/juntada`)
@@ -1764,6 +1765,30 @@ export default function PedidoDetailPage() {
       setSepError(e?.body?.message || e?.message || 'Não deu pra mudar o status do card.');
     } finally {
       setStatusCardBusy(false);
+    }
+  }
+
+  /**
+   * Âncora SEM card (ON-001392): as caixas chegaram numa loja que não tem mais
+   * card neste pedido. Cria o card de envio dela — etiqueta e nota do pedido
+   * inteiro saem por ele.
+   */
+  async function criarCardAncora() {
+    const loja = juntada?.ancoraStoreCode ?? '';
+    if (!confirm(`Criar o card de envio na loja ${loja}? Ela gera a etiqueta e a nota do pedido inteiro pra cliente com as caixas que recebeu.`)) return;
+    setCriandoCardAncora(true);
+    try {
+      await api(`/orders/wc/${wcId}/juntar/card-ancora`, { method: 'POST' });
+      setFlash(`✓ Card de envio criado na loja ${loja} — ela já vê o pedido e gera etiqueta e nota.`);
+      setTimeout(() => setFlash(null), 8000);
+      loadJuntada(); loadRaiox();
+      api<typeof liveStatus>(`/pick-orders/by-wc/${wcId}`)
+        .then((data) => setLiveStatus(Array.isArray(data) ? data : []))
+        .catch(() => {});
+    } catch (e: any) {
+      setSepError(e?.body?.message || e?.message || 'Não deu pra criar o card da âncora.');
+    } finally {
+      setCriandoCardAncora(false);
     }
   }
 
@@ -4167,6 +4192,17 @@ export default function PedidoDetailPage() {
                     title="Cada loja volta a enviar direto pra cliente (só dá antes de alguma caixa nascer)"
                   >
                     {desfazendoJuntada ? 'Desfazendo…' : 'Desfazer juntada'}
+                  </button>
+                )}
+                {juntada?.juntando && !juntada.ancoraPickId && juntada.ancoraStoreCode && (
+                  <button
+                    type="button"
+                    onClick={criarCardAncora}
+                    disabled={criandoCardAncora}
+                    className="rounded-md border border-crit px-2.5 py-1 text-[12px] font-semibold text-crit hover:bg-crit/10 disabled:opacity-60"
+                    title="As caixas vão (ou já chegaram) pra uma loja sem card neste pedido — ela precisa do card pra gerar etiqueta e nota pra cliente"
+                  >
+                    {criandoCardAncora ? 'Criando…' : `Criar card de envio na loja ${juntada.ancoraStoreCode}`}
                   </button>
                 )}
               </div>

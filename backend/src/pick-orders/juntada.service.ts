@@ -285,6 +285,74 @@ export class JuntadaService {
     return { ok: true, desfeitos: feeders.length };
   }
 
+  /**
+   * CARD DE ENVIO NA ÂNCORA QUE FICOU SEM CARD (ON-001392, 03/12/2026).
+   *
+   * As caixas dos feeders viajaram (ou já chegaram) pra uma loja que perdeu o
+   * card do pedido — a matriz tirou a peça dela depois da juntada. A peça está
+   * NA ARARA da âncora e ela não tem por onde gerar etiqueta nem nota pra
+   * cliente. Este botão cria o card de envio dela: NÃO é transferência, nasce
+   * `separated` (a limpeza de card vazio só toca new/separating) e não leva
+   * peça própria — a nota e a etiqueta da âncora já cobrem o pedido inteiro
+   * (`souAncoraDaJuntada`), e o bipe de cada peça já foi a baixa na loja de
+   * origem. O envio continua travado até TODAS as caixas chegarem
+   * (`travarEnvioAncoraSeFaltamCaixas`).
+   */
+  async criarCardDaAncora(wcOrderId: number, userId?: string | null) {
+    const order: any = await this.prisma.order.findFirst({
+      where: { wcOrderId },
+      include: { pickOrders: { include: { store: { select: { id: true, code: true, name: true } } } } },
+    });
+    if (!order) throw new NotFoundException('Pedido não encontrado no banco local.');
+    if (order.isPickup) throw new BadRequestException('Pedido de retirada não usa âncora de juntada.');
+    if (String(order.status) === 'cancelled') throw new BadRequestException('Pedido cancelado.');
+    const feeders = order.pickOrders.filter((p: any) => p.isTransfer && p.transferToStoreCode);
+    if (!feeders.length) throw new BadRequestException('Este pedido não está juntando peças em loja nenhuma.');
+    const ancoras = Array.from(new Set(feeders.map((f: any) => String(f.transferToStoreCode))));
+    if (ancoras.length > 1) {
+      throw new BadRequestException(`As caixas apontam pra lojas diferentes (${ancoras.join(', ')}) — resolva a juntada antes.`);
+    }
+    const ancoraCode = ancoras[0] as string;
+    const jaTem = order.pickOrders.find(
+      (p: any) => !p.isTransfer && p.store?.code === ancoraCode && String(p.status) !== 'cancelled',
+    );
+    if (jaTem) {
+      throw new BadRequestException(`A loja ${ancoraCode} já tem card neste pedido (${jaTem.status}).`);
+    }
+    const loja: any = await this.prisma.store.findFirst({
+      where: { code: ancoraCode },
+      select: { id: true, code: true, name: true },
+    });
+    if (!loja) throw new BadRequestException(`Loja ${ancoraCode} não existe.`);
+
+    const user = userId
+      ? await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true, name: true } as any })
+      : null;
+    const card = await this.prisma.$transaction(async (tx) => {
+      const c = await tx.pickOrder.create({
+        data: { orderId: order.id, storeId: loja.id, status: 'separated', isTransfer: false },
+      });
+      await tx.orderHistory.create({
+        data: {
+          orderId: order.id,
+          fromStatus: order.status,
+          toStatus: order.status,
+          userId: (user as any)?.id ?? null,
+          note:
+            `Card de ENVIO criado na ${loja.name ?? loja.code} (âncora da juntada, que estava sem card): ` +
+            `ela recebe as caixas de ${feeders.map((f: any) => f.store?.code).join(', ')} e gera etiqueta e nota do pedido inteiro pra cliente.` +
+            ((user as any)?.name ? ` · por ${(user as any).name}` : ''),
+        },
+      });
+      return c;
+    });
+    try {
+      this.gateway.emitPickOrderStatus(loja.id, { id: card.id, status: card.status });
+    } catch { /* best-effort */ }
+    this.logger.log(`[juntada] ${order.wcOrderNumber}: card de envio criado na âncora ${ancoraCode}`);
+    return { ok: true, pickOrderId: card.id, storeCode: loja.code, storeName: loja.name };
+  }
+
   // ─────────────────────────────────────────────────────────────────────────
   //  A CAIXA DO FEEDER
   // ─────────────────────────────────────────────────────────────────────────

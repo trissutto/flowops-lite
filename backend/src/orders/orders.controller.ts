@@ -3913,6 +3913,15 @@ export class OrdersController {
     return this.juntada.desfazerJuntada(Number(wcId));
   }
 
+  /**
+   * Âncora da juntada SEM card (ON-001392): cria o card de envio dela pra
+   * gerar etiqueta e nota do pedido inteiro com as caixas que chegaram.
+   */
+  @Post('wc/:wcId/juntar/card-ancora')
+  async criarCardDaAncora(@Param('wcId') wcId: string, @Req() req?: any) {
+    return this.juntada.criarCardDaAncora(Number(wcId), req?.user?.userId ?? null);
+  }
+
   /** Raio-X da juntada: âncora, caixas por loja e se o envio final liberou. */
   @Get('wc/:wcId/juntada')
   async statusJuntada(@Param('wcId') wcId: string) {

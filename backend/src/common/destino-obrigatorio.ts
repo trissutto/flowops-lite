@@ -82,3 +82,47 @@ export function feederOrfao(
   if (temCardNaAncora) return false;
   return destinoObrigatorioDoPedido(order) !== anc;
 }
+
+/**
+ * JUNTADA SEM ÂNCORA SE DESFAZ SOZINHA (ON-001392, 03/12/2026).
+ *
+ * Santos era a âncora: Itanhaém/Jundiaí mandavam a peça pra ela. Santos
+ * reportou ("sem impressora"), a matriz moveu a peça de Santos pra Sorocaba e
+ * o card de Santos, vazio, foi apagado. Só que o card de Jundiaí continuou
+ * "manda pra 02" — e o card novo de Sorocaba LEU a âncora desse feeder e
+ * nasceu feeder de Santos também. As duas caixas viajaram pra uma loja que
+ * não tinha mais nada a ver com o pedido e nem card pra etiquetar a cliente.
+ * O sistema só AVISAVA ("a juntada aponta pra loja 02, que NÃO tem card").
+ *
+ * Régua: feeder ativo apontando pra âncora sem card (fora retirada/motoboy,
+ * onde o destino RECEBE sem separar) e SEM caixa criada volta a enviar direto
+ * pra cliente. Com caixa já criada a peça está viajando — esse continua só no
+ * aviso, porque voltar atrás seria caos físico (mesma regra do "Desfazer
+ * juntada").
+ */
+export const STATUS_CARD_ATIVO = ['new', 'separating', 'separated', 'ready'];
+
+export function feedersDeJuntadaOrfa(
+  order: { isPickup?: boolean | null; pickupStoreCode?: string | null; shippingMethod?: string | null },
+  cards: Array<{
+    id: string;
+    status: string;
+    isTransfer?: boolean | null;
+    transferToStoreCode?: string | null;
+    store?: { code?: string | null } | null;
+  }>,
+  cardsComCaixa: Set<string>,
+): string[] {
+  const out: string[] = [];
+  for (const c of cards) {
+    if (!c.isTransfer || !c.transferToStoreCode) continue;
+    if (!STATUS_CARD_ATIVO.includes(String(c.status))) continue;
+    if (cardsComCaixa.has(c.id)) continue;
+    const anc = String(c.transferToStoreCode).trim();
+    const ancoraViva = cards.some(
+      (a) => !a.isTransfer && a.store?.code === anc && STATUS_CARD_ATIVO.includes(String(a.status)),
+    );
+    if (feederOrfao(order, anc, ancoraViva)) out.push(c.id);
+  }
+  return out;
+}

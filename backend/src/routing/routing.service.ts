@@ -10,7 +10,12 @@ import { diferencaDeTrocaPendente } from '../common/diferenca-troca';
 import { lojasDaRotaPropria } from '../common/rota-propria';
 import { consolidacaoObrigatoria } from '../common/politica-frete';
 import { franquiaPrimeiroLigado, lojasUltimoCaso } from '../common/prioridade-lojas';
-import { destinoObrigatorioDoPedido, feederOrfao, transferenciaParaDestino } from '../common/destino-obrigatorio';
+import {
+  destinoObrigatorioDoPedido,
+  feederOrfao,
+  feedersDeJuntadaOrfa,
+  transferenciaParaDestino,
+} from '../common/destino-obrigatorio';
 import { garantirCardReceptor } from '../common/retirada-receptora';
 import { RoutingCedeStats, RoutingResult, StockEntry } from './types';
 import { computeCommittedStock } from './committed-stock.util';
@@ -215,6 +220,13 @@ export class RoutingService {
     }
 
     if (removidos.length) {
+      // Card apagado pode ter sido a ÂNCORA da juntada (ON-001392) — os
+      // feeders que apontavam pra ela voltam a enviar direto pra cliente.
+      try {
+        await this.soltarJuntadaOrfa(orderId, opts);
+      } catch (e: any) {
+        this.logger.warn(`[routing] juntada órfã do pedido ${orderId}: ${e?.message || e}`);
+      }
       const actor = opts?.userId
         ? await this.prisma.user.findUnique({ where: { id: opts.userId }, select: { id: true } })
         : null;
@@ -232,6 +244,73 @@ export class RoutingService {
       });
     }
     return removidos;
+  }
+
+  /**
+   * JUNTADA SEM ÂNCORA (ON-001392, 03/12/2026). Feeder ativo, sem caixa
+   * criada, apontando pra loja que não tem mais card no pedido volta a enviar
+   * direto pra cliente. Régua em `feedersDeJuntadaOrfa`. Devolve os códigos
+   * das lojas soltas.
+   */
+  private async soltarJuntadaOrfa(
+    orderId: string,
+    opts?: { userId?: string | null; nome?: string | null; reason?: string },
+  ): Promise<string[]> {
+    const order: any = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true, status: true, isPickup: true, pickupStoreCode: true, shippingMethod: true,
+        pickOrders: {
+          select: {
+            id: true, storeId: true, status: true, isTransfer: true, transferToStoreCode: true,
+            store: { select: { code: true } },
+          },
+        },
+      } as any,
+    });
+    if (!order?.pickOrders?.length) return [];
+    const candidatos = order.pickOrders.filter((p: any) => p.isTransfer && p.transferToStoreCode);
+    if (!candidatos.length) return [];
+    const caixas: any[] = await (this.prisma as any).realignmentShipment.findMany({
+      where: { pickOrderId: { in: candidatos.map((c: any) => c.id) }, status: { not: 'cancelled' } },
+      select: { pickOrderId: true },
+    });
+    const ids = feedersDeJuntadaOrfa(
+      order,
+      order.pickOrders,
+      new Set(caixas.map((c) => String(c.pickOrderId))),
+    );
+    if (!ids.length) return [];
+    const soltos = order.pickOrders.filter((p: any) => ids.includes(p.id));
+    const ancoras = Array.from(new Set(soltos.map((p: any) => String(p.transferToStoreCode))));
+    await this.prisma.pickOrder.updateMany({
+      where: { id: { in: ids }, isTransfer: true },
+      data: { isTransfer: false, transferToStoreCode: null, customerSnapshot: null },
+    });
+    const actor = opts?.userId
+      ? await this.prisma.user.findUnique({ where: { id: opts.userId }, select: { id: true } })
+      : null;
+    const lojas = soltos.map((p: any) => p.store?.code ?? p.storeId);
+    await this.prisma.orderHistory.create({
+      data: {
+        orderId,
+        fromStatus: order.status,
+        toStatus: order.status,
+        userId: actor?.id ?? null,
+        note:
+          `Juntada DESFEITA automaticamente: a âncora ${ancoras.join('/')} não tem mais card neste pedido. ` +
+          `${lojas.join(', ')} volta(m) a enviar direto pra cliente.` +
+          (opts?.reason ? ` Motivo: ${opts.reason}.` : '') +
+          (opts?.nome ? ` · por ${opts.nome}` : ''),
+      },
+    });
+    for (const p of soltos) {
+      try {
+        this.gateway.emitPickOrderStatus(p.storeId, { id: p.id, status: p.status });
+      } catch { /* best-effort */ }
+    }
+    this.logger.log(`[routing] ${orderId}: juntada órfã desfeita (âncora ${ancoras.join('/')}; ${lojas.join(', ')})`);
+    return lojas;
   }
 
   /**
