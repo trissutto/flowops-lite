@@ -467,3 +467,83 @@ describe('gasto e receita por campanha', () => {
     }
   });
 });
+
+/**
+ * COMO A FOLHA DE TAMANHOS TERMINA + TOQUE NO ESGOTADO (07/12).
+ *
+ * Os dois eventos nasceram pra responder o que a medição de 14 dias não
+ * conseguiu: 162 das 301 que bateram na trava do tamanho não tocaram em
+ * número nenhum. Se o campo for podado aqui, o evento chega sem motivo e a
+ * tela mostra "sem_codigo" — a mesma poda muda do UTM e do results_count.
+ */
+describe('folha de tamanhos e tamanho esgotado', () => {
+  it('guarda o motivo do fechamento da folha e nada além', () => {
+    expect(
+      sanitizarDadosEvento('size_sheet_closed', { reason: 'backdrop', email: 'ela@exemplo.com', size: '52' }),
+    ).toEqual({ reason: 'backdrop' });
+  });
+
+  it('guarda o tamanho e em qual grade foi o toque no esgotado', () => {
+    expect(sanitizarDadosEvento('size_unavailable_click', { size: '52', origem: 'folha', reason: 'x' })).toEqual({
+      size: '52',
+      origem: 'folha',
+    });
+  });
+
+  it('guarda por onde a peça entrou na sacola (barra, botão ou folha)', () => {
+    expect(sanitizarDadosEvento('add_to_cart', { origem: 'folha' })).toEqual({ origem: 'folha' });
+  });
+
+  it('o diagnóstico da tela lista os dois eventos novos', async () => {
+    const query = jest.fn().mockResolvedValue([]);
+    const service = new SiteMetricsService({ $queryRawUnsafe: query } as any);
+    await service.diagnosticosFunil(new Date(), new Date());
+    const sql = String(query.mock.calls[0][0]);
+    expect(sql).toContain("'size_sheet_closed'");
+    expect(sql).toContain("'size_unavailable_click'");
+  });
+});
+
+/**
+ * CLIQUE DO FACEBOOK SEM CAMPANHA NÃO É ANÚNCIO (07/12).
+ *
+ * O site carimbava `pago=true` em toda visita com `fbclid`, e o Facebook
+ * pendura `fbclid` em todo link de saída. As linhas antigas continuam no
+ * banco com o carimbo — a correção tem que valer na LEITURA também, nas duas
+ * queries que classificam a sessão (a lista de segmentos e o filtro). Se uma
+ * delas ficar com a regra velha, a tela oferece um "pago · meta" que o filtro
+ * não encontra, ou o contrário.
+ */
+describe('clique do Meta sem campanha deixa de ser pago na leitura', () => {
+  const sqls = async () => {
+    const query = jest.fn().mockResolvedValue([]);
+    const service = new SiteMetricsService({ $queryRawUnsafe: query } as any);
+    const seg = { trafego: 'pago' as const, plataforma: 'meta', campanha: null };
+    await service.segmentosDisponiveis(new Date(), new Date());
+    await service.funil(new Date(), new Date(), seg);
+    return query.mock.calls.map(([sql]) => String(sql));
+  };
+
+  it('a lista de segmentos e o filtro aplicam a MESMA regra', async () => {
+    const todas = await sqls();
+    expect(todas.length).toBeGreaterThan(1);
+    for (const sql of todas) {
+      expect(sql).toContain("= 'meta'");
+      expect(sql).toMatch(/->>'campanha'\) IS NULL AND \((e\.)?dados->>'utm_id'\) IS NULL/);
+      // A regra velha, solta, não pode ter sobrado em lugar nenhum.
+      expect(sql).not.toMatch(/COALESCE\((e\.)?dados->>'pago', 'false'\) = 'true' AS pago/);
+    }
+  });
+
+  it('mídia paga declarada continua paga mesmo sem campanha', async () => {
+    for (const sql of await sqls()) {
+      expect(sql).toContain("!~* '^(cpc|ppc|paid|paid_social|paidsocial|paid-social)$'");
+    }
+  });
+
+  it('sessão sem canal mas com plataforma não cai em "direto"', async () => {
+    for (const sql of await sqls()) {
+      expect(sql).toMatch(/COALESCE\((e\.)?dados->>'canal', (e\.)?dados->>'plataforma'\)\s+AS canal/);
+    }
+  });
+});

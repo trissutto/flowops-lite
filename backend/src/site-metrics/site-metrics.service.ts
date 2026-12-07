@@ -211,14 +211,60 @@ const SQL_NOMES_DE_CAMPANHA = `
       UNION ALL
       SELECT campanha_id, MAX(campanha_nome) AS nome FROM google_ads_gasto_dia GROUP BY campanha_id`;
 
+/**
+ * ISTO FOI ANÚNCIO? — a leitura do carimbo `pago`, com a correção de 07/12.
+ *
+ * Até 07/12/2026 o site carimbava `pago=true` em toda visita com `fbclid`, e
+ * o Facebook pendura `fbclid` em TODO link de saída (post orgânico, bio,
+ * mensagem). Medido em 01–06/12: 645 sessões como "Meta pago, sem campanha",
+ * 325 entrando pela home, 3 compras — gente que ninguém pagou pra trazer,
+ * afundando a conversão do tráfego pago do Meta.
+ *
+ * O site parou de carimbar (ver `clique-pago.ts` no e-commerce), mas as
+ * linhas antigas continuam no banco com `pago=true`. Este trecho aplica a
+ * MESMA regra na leitura, pra que o relatório de um período anterior à
+ * correção não continue mentindo: linha do Meta só é paga se tiver mídia paga
+ * OU marca de campanha (`campanha`/`utm_id`) sem mídia declaradamente
+ * orgânica.
+ *
+ * ⚠️ GÊMEA de `classificarClique` (ecommerce/src/lib/tracking/clique-pago.ts).
+ * Mudou lá, muda aqui — senão o mesmo clique cai numa coluna antes do deploy
+ * e em outra depois.
+ *
+ * Só mexe em linha com `plataforma = 'meta'`: Google (`gclid`) e mídia paga
+ * de outros canais passam intactos.
+ */
+const sqlPago = (dados: string) => `(
+        COALESCE(${dados}->>'pago', 'false') = 'true'
+        AND NOT (
+          COALESCE(${dados}->>'plataforma', '') = 'meta'
+          AND COALESCE(${dados}->>'midia', '') !~* '^(cpc|ppc|paid|paid_social|paidsocial|paid-social)$'
+          AND (
+            ((${dados}->>'campanha') IS NULL AND (${dados}->>'utm_id') IS NULL)
+            OR COALESCE(${dados}->>'midia', '') ~* '^(organic|social|organic_social|organic-social|email)$'
+          )
+        ))`;
+
+/**
+ * O CANAL DA SESSÃO — com a plataforma como segunda via.
+ *
+ * A cascata chama de "direto" quem não tem canal. Só que o navegador embutido
+ * do Instagram e do Facebook costuma não mandar referrer: a visita chega com
+ * `fbclid` (logo, `plataforma = 'meta'`) e SEM canal. Enquanto `fbclid` valia
+ * como pago isso não aparecia — `pago` ganha de tudo. Agora que não vale,
+ * essas sessões cairiam em "direto", que é o contrário do que aconteceu.
+ */
+const sqlCanal = (dados: string) =>
+  `COALESCE(${dados}->>'canal', ${dados}->>'plataforma')`;
+
 const SQL_SESSOES_DO_SEGMENTO = `
     SELECT session_id FROM (
       SELECT DISTINCT ON (session_id) session_id,
              dados->>'campanha'   AS campanha,
-             dados->>'canal'      AS canal,
+             ${sqlCanal('dados')} AS canal,
              dados->>'plataforma' AS plataforma,
              dados->>'utm_id'     AS utm_id,
-             COALESCE(dados->>'pago', 'false') = 'true' AS pago
+             ${sqlPago('dados')} AS pago
         FROM site_eventos
        WHERE criado_em >= $1 AND criado_em <= $2 AND session_id IS NOT NULL
        ORDER BY session_id, (dados->>'canal') IS NULL, criado_em
@@ -297,6 +343,14 @@ const CAMPOS_DIAGNOSTICOS: Record<string, readonly string[]> = {
   color_switch: ['color'],
   size_switch: ['size'],
   add_to_cart_blocked: ['reason'],
+  // (07/12) Como a folha de tamanhos TERMINA quando ela não escolhe (tocou
+  // fora, X, Esc, foi pra tabela de medidas, saiu da página) e o toque no
+  // número ESGOTADO. Em 14 dias, 162 das 301 que bateram na trava do tamanho
+  // não tocaram em número nenhum — e só 14 compraram. Sem estes dois, a tela
+  // sabe que travou e não sabe por quê. ⚠️ A lista tem gêmea no site
+  // (`PARAMETROS_SEGUROS`): campo novo só chega ao banco se entrar nas duas.
+  size_sheet_closed: ['reason'],
+  size_unavailable_click: ['size'],
   add_shipping_info: ['shipping_tier'],
   add_payment_info: ['payment_type'],
   checkout_submission: ['method'],
@@ -349,7 +403,7 @@ const CAMPOS_DE_CONTEXTO = [
   'midia',
   'posicao',
   'utm_id',
-  /** `true` quando veio de gclid/fbclid ou de utm_medium pago (ver o site). */
+  /** `true` com prova de anúncio: gclid, utm_medium pago, ou fbclid COM campanha (ver `sqlPago`). */
   'pago',
   'plataforma',
   'busca',
@@ -1346,10 +1400,10 @@ export class SiteMetricsService {
             origem AS (
               SELECT DISTINCT ON (e.session_id) e.session_id,
                      e.dados->>'campanha'   AS campanha,
-                     e.dados->>'canal'      AS canal,
+                     ${sqlCanal('e.dados')} AS canal,
                      e.dados->>'plataforma' AS plataforma,
                      e.dados->>'utm_id'     AS utm_id,
-                     COALESCE(e.dados->>'pago', 'false') = 'true' AS pago
+                     ${sqlPago('e.dados')} AS pago
                 FROM site_eventos e
                WHERE e.criado_em >= $1 AND e.criado_em <= $2
                  AND e.session_id IS NOT NULL AND NOT e.bot
@@ -1527,6 +1581,7 @@ export class SiteMetricsService {
         WHERE e.criado_em >= $1 AND e.criado_em <= $2
           AND e.session_id IS NOT NULL
           AND e.evento IN ('color_switch','size_switch','add_to_cart_blocked',
+                         'size_sheet_closed','size_unavailable_click',
                          'add_shipping_info','add_payment_info','checkout_submission',
                          'checkout_error','checkout_validation_error','pix_created',
                          'payment_method_selected','pix_copied','pix_expired',

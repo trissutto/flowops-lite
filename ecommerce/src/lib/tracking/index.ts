@@ -51,7 +51,9 @@ export {
   trackShareProduct,
   trackSignUp,
   trackSizeGuide,
+  trackSizeSheetClosed,
   trackSizeSwitch,
+  trackSizeUnavailableClick,
   trackSortChanged,
   trackStoreAvailability,
   trackStoreLocator,
@@ -69,6 +71,7 @@ export {
   trackViewOccasion,
   trackVirtualFitting,
   trackWhatsAppClick,
+  type MotivoFolhaFechada,
   type TrackableProduct,
 } from './events';
 

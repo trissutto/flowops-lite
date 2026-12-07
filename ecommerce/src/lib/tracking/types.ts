@@ -92,6 +92,10 @@ export const LURDS_EVENTS = [
   'size_switch',
   'store_availability',
   'add_to_cart_blocked',
+  // Como a folha de tamanhos TERMINA quando ela não escolhe, e o toque no
+  // número esgotado (07/12) — ver `trackSizeSheetClosed`.
+  'size_sheet_closed',
+  'size_unavailable_click',
   'checkout_submission',
   'checkout_error',
   'checkout_validation_error',
