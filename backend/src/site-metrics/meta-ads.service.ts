@@ -133,34 +133,60 @@ export class MetaAdsService {
     const ate = this.diaSP(0);
     let gravadas = 0;
 
+    // UMA CONTA COM DEFEITO NÃO TRAVA AS OUTRAS (06/12/2026). O token novo do
+    // usuário do sistema não tinha acesso à conta das lojas: o Meta devolvia
+    // 403 nela e o laço morria ali — a recoleta de 60 dias gravou UMA janela
+    // do e-commerce e parou, com as outras sete esperando atrás de uma conta
+    // que não tem nada a ver com elas. Agora cada conta falha sozinha, as
+    // outras seguem, e o erro SOBE no fim dizendo quem falhou e quanto entrou
+    // — o cron continua carimbando falha e o alarme continua tocando.
+    // Conta que falhou não é tentada de novo nas janelas seguintes: 403 de
+    // permissão não se cura em 2 segundos, e repetir só gasta cota da API.
+    const falhas = new Map<string, string>();
     for (const janela of janelasDeDias(desde, ate, 7)) {
-      gravadas += await this.gravarJanela(janela.desde, janela.ate, token);
+      for (const conta of this.todasAsContas()) {
+        if (falhas.has(conta)) continue;
+        try {
+          gravadas += await this.gravarContaNaJanela(conta, janela.desde, janela.ate, token);
+        } catch (err) {
+          falhas.set(conta, String(err).slice(0, 300));
+        }
+      }
+    }
+    if (falhas.size) {
+      throw new Error(
+        `${gravadas} linha(s) gravada(s), mas ${falhas.size} conta(s) falharam: ` +
+          [...falhas.values()].join(' | '),
+      );
     }
     return gravadas;
   }
 
-  /** Busca e grava UMA janela de todas as contas. Erro do Meta sobe. */
-  private async gravarJanela(desde: string, ate: string, token: string): Promise<number> {
+  /** Busca e grava UMA janela de UMA conta. Erro do Meta sobe pro `coletar`. */
+  private async gravarContaNaJanela(
+    conta: string,
+    desde: string,
+    ate: string,
+    token: string,
+  ): Promise<number> {
     let gravadas = 0;
 
-    for (const conta of this.todasAsContas()) {
-      const linhas = await this.buscarConta(conta, desde, ate, token);
-      for (const l of linhas) {
-        await (this.prisma as any).metaAdsGastoDia.upsert({
-          where: {
-            contaId_campanhaId_dia: { contaId: conta, campanhaId: l.campanhaId, dia: l.dia },
-          },
-          create: { contaId: conta, ...l },
-          update: {
-            campanhaNome: l.campanhaNome,
-            gasto: l.gasto,
-            impressoes: l.impressoes,
-            cliques: l.cliques,
-            chegadas: l.chegadas,
-          },
-        });
-        gravadas += 1;
-      }
+    const linhas = await this.buscarConta(conta, desde, ate, token);
+    for (const l of linhas) {
+      await (this.prisma as any).metaAdsGastoDia.upsert({
+        where: {
+          contaId_campanhaId_dia: { contaId: conta, campanhaId: l.campanhaId, dia: l.dia },
+        },
+        create: { contaId: conta, ...l },
+        update: {
+          campanhaNome: l.campanhaNome,
+          gasto: l.gasto,
+          impressoes: l.impressoes,
+          cliques: l.cliques,
+          chegadas: l.chegadas,
+        },
+      });
+      gravadas += 1;
     }
     return gravadas;
   }
@@ -180,7 +206,7 @@ export class MetaAdsService {
     campanhaId: string; campanhaNome: string | null; dia: Date;
     gasto: number; impressoes: number; cliques: number; chegadas: number;
   }>> {
-    const params = new URLSearchParams({
+    const base: Record<string, string> = {
       level: 'campaign',
       // `time_increment=1` devolve UMA linha por campanha POR DIA — sem isso
       // vem o período somado e não dá pra cruzar com o filtro De/Até da tela.
@@ -189,26 +215,38 @@ export class MetaAdsService {
       fields: 'campaign_id,campaign_name,spend,impressions,clicks,actions',
       limit: '500',
       access_token: token,
-    });
+    };
 
-    // O Meta PAGINA: passou de `limit` linhas, o resto vem em `paging.next`.
-    // Ler só a primeira página era cortar o período calado — conta com muitas
+    // O Meta PAGINA: passou de `limit` linhas, o resto vem na página seguinte.
+    // Ler só a primeira era cortar o período calado — conta com muitas
     // campanhas perderia os últimos dias da janela sem erro nenhum. O teto de
     // páginas é só freio de laço infinito; estourar é erro, não corte.
+    //
+    // Da resposta só se reaproveita o CURSOR (`paging.cursors.after`), nunca a
+    // URL pronta de `paging.next`: a URL seguinte é sempre montada aqui, com o
+    // nosso host e o nosso token. Seguir uma URL que veio no corpo da resposta
+    // seria mandar o token pra onde a resposta mandasse.
     const dados: any[] = [];
-    let url: string | null = `${this.graph}/act_${conta}/insights?${params}`;
-    for (let pagina = 0; url; pagina += 1) {
+    let depois: string | null = null;
+    for (let pagina = 0; ; pagina += 1) {
       if (pagina >= 40) {
         throw new Error(`Meta devolveu mais de 40 páginas na conta ${conta} (${desde}..${ate})`);
       }
+      const params = new URLSearchParams(depois ? { ...base, after: depois } : base);
+      const url = `${this.graph}/act_${conta}/insights?${params}`;
       const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!res.ok) {
         const corpo = await res.text().catch(() => '');
         throw new Error(`Meta ${res.status} na conta ${conta}: ${corpo.slice(0, 300)}`);
       }
-      const json = (await res.json()) as { data?: any[]; paging?: { next?: string } };
+      const json = (await res.json()) as {
+        data?: any[];
+        paging?: { next?: string; cursors?: { after?: string } };
+      };
       dados.push(...(json.data || []));
-      url = json.paging?.next || null;
+      // `next` só diz SE há mais; o endereço não é usado.
+      depois = json.paging?.next ? json.paging.cursors?.after || null : null;
+      if (!depois) break;
     }
 
     return dados.map((d) => ({
