@@ -24,6 +24,7 @@ import {
 import { MetaAdsService } from './meta-ads.service';
 import { GoogleAdsService } from './google-ads.service';
 import { GoogleAdsConversaoService } from './google-ads-conversao.service';
+import { EspelhoGastoSaudeService } from './espelho-gasto-saude.service';
 
 /**
  * A PORTA DO SITE — server-to-server, do BFF do e-commerce pra cá.
@@ -112,6 +113,7 @@ export class SiteMetricsController {
     private readonly metaAds: MetaAdsService,
     private readonly googleAds: GoogleAdsService,
     private readonly googleAdsConversao: GoogleAdsConversaoService,
+    private readonly espelhoSaude: EspelhoGastoSaudeService,
   ) {}
 
   /**
@@ -295,6 +297,11 @@ export class SiteMetricsController {
         // lista e não teria como voltar.
         this.service.segmentosDisponiveis(inicio, fim),
       ]);
+    // Espelho com credencial MAS parado (token vencido) — ver `gastoParado`.
+    const [metaParado, googleParado] = await Promise.all([
+      this.metaAds.configurado() ? this.espelhoSaude.parado('meta') : null,
+      this.googleAds.configurado() ? this.espelhoSaude.parado('google') : null,
+    ]);
     return {
       de: inicio.toISOString(),
       ate: fim.toISOString(),
@@ -310,9 +317,20 @@ export class SiteMetricsController {
        * na verdade era integração que não existia.
        */
       gastoConfigurado: {
-        meta: this.metaAds.configurado(),
-        google: this.googleAds.configurado(),
+        // Ter token NÃO é ter gasto: o do Meta venceu em 15/10/2026 e a tela
+        // seguiu 52 dias tratando o Meta como coberto — campanha nova com gasto
+        // zero e ROAS do total dividido só pelo gasto do Google. Espelho parado
+        // conta como plataforma cega, igual à que nunca teve credencial.
+        meta: this.metaAds.configurado() && !metaParado,
+        google: this.googleAds.configurado() && !googleParado,
       },
+      /**
+       * POR QUE a plataforma está cega, quando o motivo é espelho parado e não
+       * credencial ausente: `{ desde, motivo }` ou `null`. A tela usa pra
+       * escrever "parado desde 15/10 — token vencido" em vez de "não
+       * configurado", que mandaria o dono procurar uma env que existe.
+       */
+      gastoParado: { meta: metaParado, google: googleParado },
       campanhasDeLojas,
       etapas,
       diagnosticos,

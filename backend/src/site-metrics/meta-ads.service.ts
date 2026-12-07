@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { contasDeLoja, contasEcommerce } from '../common/contas-de-anuncio';
+import { EspelhoGastoSaudeService } from './espelho-gasto-saude.service';
 
 /**
  * O GASTO DE ANÚNCIO, ESPELHADO NO POSTGRES.
@@ -39,6 +40,7 @@ export class MetaAdsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly saude: EspelhoGastoSaudeService,
   ) {}
 
   private token(): string | null {
@@ -79,10 +81,15 @@ export class MetaAdsService {
     try {
       const n = await this.coletar(7);
       this.logger.log(`gasto de anúncio atualizado: ${n} linha(s)`);
+      await this.saude.registrarSucesso('meta');
     } catch (err) {
       // NUNCA lança: relatório sem gasto é pior que relatório, mas derrubar o
       // processo por causa de métrica é inaceitável.
       this.logger.error(`falha ao coletar gasto do Meta: ${String(err)}`);
+      // O log acima ninguém lê de hora em hora — foi assim que o token vencido
+      // em 15/10/2026 passou 52 dias sem ninguém saber. O carimbo vai pra
+      // `app_config`, e de lá pra tela e pro push (`espelho-gasto-saude`).
+      await this.saude.registrarFalha('meta', err);
     }
   }
 

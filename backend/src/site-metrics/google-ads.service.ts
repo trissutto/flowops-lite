@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
+import { EspelhoGastoSaudeService } from './espelho-gasto-saude.service';
 
 /**
  * O GASTO (E A CONVERSÃO) DO GOOGLE ADS, ESPELHADO NO POSTGRES.
@@ -65,6 +66,7 @@ export class GoogleAdsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService,
+    private readonly saude: EspelhoGastoSaudeService,
   ) {}
 
   private env(nome: string): string | null {
@@ -104,10 +106,12 @@ export class GoogleAdsService {
     try {
       const n = await this.coletar(7);
       this.logger.log(`gasto do Google atualizado: ${n} linha(s)`);
+      await this.saude.registrarSucesso('google');
     } catch (err) {
       // NUNCA lança: relatório sem gasto é ruim, derrubar o processo por causa
       // de métrica é inaceitável.
       this.logger.error(`falha ao coletar gasto do Google: ${String(err)}`);
+      await this.saude.registrarFalha('google', err);
     }
   }
 
