@@ -41,12 +41,15 @@ describe('MetaAdsService.coletar', () => {
     actions: [{ action_type: 'landing_page_view', value: '1' }],
   });
 
-  function montar(respostas: Array<{ ok?: boolean; status?: number; corpo: any }>) {
+  function montar(
+    respostas: Array<{ ok?: boolean; status?: number; corpo: any }>,
+    contas = '111',
+  ) {
     const upsert = jest.fn().mockResolvedValue({});
     const prisma: any = { metaAdsGastoDia: { upsert } };
     const config: any = {
       get: (k: string) =>
-        ({ META_ADS_TOKEN: 'tok', META_ADS_CONTAS: '111', META_ADS_CONTAS_LOJA: '' } as any)[k],
+        ({ META_ADS_TOKEN: 'tok', META_ADS_CONTAS: contas, META_ADS_CONTAS_LOJA: '' } as any)[k],
     };
     const saude: any = { registrarSucesso: jest.fn(), registrarFalha: jest.fn() };
     const fila = [...respostas];
@@ -64,12 +67,13 @@ describe('MetaAdsService.coletar', () => {
     return { service: new MetaAdsService(prisma, config, saude), upsert, fetchMock };
   }
 
-  it('segue o paging.next — a 2ª página também é gravada', async () => {
+  it('pagina pelo CURSOR — a 2ª página é gravada e a URL devolvida nunca é seguida', async () => {
     const { service, upsert, fetchMock } = montar([
       {
         corpo: {
           data: [linha('1', '2026-12-05', '10.50')],
-          paging: { next: 'https://graph.facebook.com/v19.0/proxima' },
+          // URL de outro host de propósito: se o código a seguisse, o token ia junto.
+          paging: { next: 'https://exemplo.invalid/roubo', cursors: { after: 'CURSOR2' } },
         },
       },
       { corpo: { data: [linha('2', '2026-12-06', '4.25')] } },
@@ -79,7 +83,10 @@ describe('MetaAdsService.coletar', () => {
 
     expect(n).toBe(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[1][0]).toBe('https://graph.facebook.com/v19.0/proxima');
+    const segunda = new URL(String(fetchMock.mock.calls[1][0]));
+    expect(segunda.origin).toBe('https://graph.facebook.com');
+    expect(segunda.pathname).toBe('/v19.0/act_111/insights');
+    expect(segunda.searchParams.get('after')).toBe('CURSOR2');
     expect(upsert).toHaveBeenCalledTimes(2);
     expect(upsert.mock.calls[1][0].create).toMatchObject({
       contaId: '111',
@@ -109,6 +116,30 @@ describe('MetaAdsService.coletar', () => {
       const ini = new Date(`${faixas[i].since}T00:00:00Z`).getTime();
       expect(ini - fim).toBe(86_400_000);
     }
+  });
+
+  it('conta que falha não trava a outra — e o erro sobe dizendo quem falhou', async () => {
+    // Duas contas, 15 dias = 3 janelas. A 111 responde sempre; a 222 dá 403 na
+    // 1ª janela e não é tentada de novo: 3 chamadas da 111 + 1 da 222.
+    const { service, upsert, fetchMock } = montar(
+      [
+        { corpo: { data: [linha('1', '2026-11-22', '5')] } },
+        { ok: false, status: 403, corpo: { error: { message: 'sem ads_read' } } },
+        { corpo: { data: [linha('1', '2026-11-29', '6')] } },
+        { corpo: { data: [linha('1', '2026-12-06', '7')] } },
+      ],
+      '111,222',
+    );
+
+    await expect(service.coletar(15)).rejects.toThrow(
+      /3 linha\(s\) gravada\(s\), mas 1 conta\(s\) falharam: .*Meta 403 na conta 222/,
+    );
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(upsert).toHaveBeenCalledTimes(3);
+    const contasChamadas = fetchMock.mock.calls.map(
+      (c: any[]) => new URL(String(c[0])).pathname.split('/')[2],
+    );
+    expect(contasChamadas).toEqual(['act_111', 'act_222', 'act_111', 'act_111']);
   });
 
   it('erro do Meta SOBE — recoleta que falha não finge que gravou', async () => {
