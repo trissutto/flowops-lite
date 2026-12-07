@@ -33,7 +33,7 @@ export type CascataAtribuicao = {
   titulo: string;
   /** Uma linha de resumo debaixo do título. */
   resumo: string | null;
-  /** true = tem marca de tráfego pago (mídia paga, fbclid ou gclid). */
+  /** true = tem PROVA de anúncio: mídia paga, gclid, ou fbclid COM campanha. */
   pago: boolean;
   plataforma: 'meta' | 'google' | null;
   /** Os degraus, do mais largo pro mais estreito. */
@@ -76,8 +76,26 @@ export type EntradaAtribuicao = {
   nomeOficial?: string | null;
 };
 
-/** A mesma regra de "isso é pago" do site (`flowops-store.ts`). */
+/**
+ * A MESMA regra de "isso é pago" do site e do painel — são três cópias e têm
+ * que dizer a mesma coisa: `classificarClique` (ecommerce, `clique-pago.ts`),
+ * `sqlPago` (`site-metrics.service.ts`) e esta aqui.
+ *
+ * `fbclid` SOZINHO NÃO É PROVA DE ANÚNCIO (06/12/2026). O Facebook e o
+ * Instagram penduram o id em todo link de saída — post, bio, mensagem. Até
+ * esta data o pedido que chegava assim ganhava o selo "pago" nesta tela
+ * enquanto o painel de conversão (corrigido no #1299) já o contava como
+ * orgânico: o mesmo pedido com duas respostas. Agora `fbclid` só vale com
+ * marca de campanha (`utm_campaign`/`utm_id`) e sem mídia declaradamente
+ * orgânica. A PLATAFORMA continua sendo Meta — o id prova de onde veio o
+ * clique, só não prova que alguém pagou por ele.
+ */
 const MIDIA_PAGA = /^(cpc|ppc|paid|paid_social|paidsocial|paid-social)$/i;
+
+/** `utm_medium` que diz, por escrito, que NÃO foi anúncio. `referral` e
+ *  `direct` ficam de fora: são o chute do site quando não há `utm_medium`,
+ *  e anúncio etiquetado pela metade cai justamente aí. */
+const MIDIA_ORGANICA = /^(organic|social|organic_social|organic-social|email)$/i;
 
 /** Canais que são a MESMA plataforma — o UTM chega em cinco grafias. */
 const CANAIS_META = ['meta', 'facebook', 'fb', 'ig', 'instagram'];
@@ -159,7 +177,11 @@ export function montarCascataAtribuicao(e: EntradaAtribuicao): CascataAtribuicao
         ? 'google'
         : null;
 
-  const pago = MIDIA_PAGA.test(midia) || !!fbclid || !!gclid;
+  const fbclidDeAnuncio =
+    !!fbclid && (!!campanhaUtm || !!campanhaId) && !MIDIA_ORGANICA.test(midia);
+  const pago = MIDIA_PAGA.test(midia) || fbclidDeAnuncio || !!gclid;
+  /** Veio do Facebook/Instagram por link comum (post, bio, mensagem) — não anúncio. */
+  const linkComumDoMeta = !!fbclid && !pago;
 
   // Campanha renomeada no Meta: o id continua o mesmo, o nome não. Vale o
   // nome de HOJE, com o que veio na URL guardado embaixo — senão a tela
@@ -183,7 +205,9 @@ export function montarCascataAtribuicao(e: EntradaAtribuicao): CascataAtribuicao
       valor: plataformaLegivel,
       detalhe: pago
         ? `Tráfego pago${midia ? ` · ${midia}` : ''}`
-        : midia
+        : linkComumDoMeta
+          ? 'Link do Facebook ou Instagram sem campanha (post, bio ou mensagem) — não é anúncio'
+          : midia
           ? `Mídia: ${midia}`
           : 'Sem marca de tráfego pago',
     });
