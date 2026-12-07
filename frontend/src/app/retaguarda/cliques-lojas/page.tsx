@@ -171,11 +171,15 @@ type OpcaoSegmento = {
 };
 /** Espelho de gasto ligado por plataforma — `false` é "não sabemos", não "zero". */
 type GastoConfigurado = { meta: boolean; google: boolean };
+/** Espelho COM credencial mas parado (token vencido): desde quando e por quê. */
+type EspelhoParado = { desde: string | null; motivo: string } | null;
+type GastoParado = { meta?: EspelhoParado; google?: EspelhoParado };
 type RespostaFunil = {
   de: string;
   ate: string;
   segmentos?: OpcaoSegmento[];
   gastoConfigurado?: GastoConfigurado;
+  gastoParado?: GastoParado;
   /** Anúncios marcados como "de lojas" — sessão deles é tráfego de lojas, entre por onde entrar. */
   campanhasDeLojas?: string[];
   etapas: EtapaFunil[];
@@ -316,6 +320,23 @@ const acumular = (s: Opcao, o: Omit<Opcao, 'valor'>): Opcao => ({
  * indicação) não tem gasto pra configurar, e avisar ali seria alarme falso.
  */
 const PLATAFORMAS_COM_ESPELHO = ['google', 'meta'] as const;
+
+/**
+ * POR QUE esta plataforma está sem gasto — em palavras que mandam pro lugar
+ * certo. "Não configurado" manda procurar credencial; "parado desde 15/10 —
+ * token vencido" manda TROCAR a que existe. Foi a diferença que faltou em
+ * 15/10/2026: o token do Meta venceu, o espelho parou, e a tela seguiu 52 dias
+ * fazendo conta como se o gasto do Meta fosse zero.
+ */
+function avisoSemGasto(p: string, parado?: GastoParado): string {
+  const nome = ROTULO_PLATAFORMA[p] ?? p;
+  const info = parado?.[p as 'google' | 'meta'];
+  if (!info) return `gasto do ${nome} não configurado`;
+  const desde = info.desde
+    ? ` desde ${new Date(info.desde).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' })}`
+    : '';
+  return `gasto do ${nome} PARADO${desde} — ${info.motivo}`;
+}
 function semEspelhoDeGasto(o: Opcao, cfg?: GastoConfigurado): string[] {
   if (!cfg) return [];
   return o.plataformas
@@ -349,6 +370,7 @@ function Degrau({
   onEscolher,
   rotulo = (v: string) => v,
   gastoConfigurado,
+  gastoParado,
 }: {
   titulo: string;
   opcoes: Opcao[];
@@ -356,6 +378,7 @@ function Degrau({
   onEscolher: (v: string | null) => void;
   rotulo?: (v: string) => string;
   gastoConfigurado?: GastoConfigurado;
+  gastoParado?: GastoParado;
 }) {
   if (!opcoes.length) return null;
   const total = opcoes.reduce(acumular, OPCAO_VAZIA('Tudo'));
@@ -417,7 +440,7 @@ function Degrau({
         )}
         {cegas.length > 0 && (
           <span className="block text-[11px] leading-tight text-amber-700">
-            gasto do {cegas.map((p) => ROTULO_PLATAFORMA[p] ?? p).join(' e ')} não configurado
+            {cegas.map((p) => avisoSemGasto(p, gastoParado)).join(' · ')}
           </span>
         )}
         {mostraPlataforma && (
@@ -471,6 +494,7 @@ function Cascata({
   campanha,
   onMudar,
   gastoConfigurado,
+  gastoParado,
 }: {
   opcoes: OpcaoSegmento[];
   trafego: Trafego | null;
@@ -478,6 +502,7 @@ function Cascata({
   campanha: string | null;
   onMudar: (s: { trafego: Trafego | null; plataforma: string | null; campanha: string | null }) => void;
   gastoConfigurado?: GastoConfigurado;
+  gastoParado?: GastoParado;
 }) {
   const somar = (
     linhas: OpcaoSegmento[],
@@ -546,6 +571,7 @@ function Cascata({
         opcoes={nivel1}
         valor={trafego}
         gastoConfigurado={gastoConfigurado}
+        gastoParado={gastoParado}
         rotulo={(v) => ROTULO_TRAFEGO[v as Trafego] ?? v}
         onEscolher={(v) =>
           onMudar({ trafego: (v as Trafego) ?? null, plataforma: null, campanha: null })
@@ -557,6 +583,7 @@ function Cascata({
           opcoes={nivel2}
           valor={plataforma}
           gastoConfigurado={gastoConfigurado}
+          gastoParado={gastoParado}
           rotulo={(v) => ROTULO_PLATAFORMA[v.toLowerCase()] ?? v}
           onEscolher={(v) => onMudar({ trafego, plataforma: v, campanha: null })}
         />
@@ -567,6 +594,7 @@ function Cascata({
           opcoes={nivel3}
           valor={campanha}
           gastoConfigurado={gastoConfigurado}
+          gastoParado={gastoParado}
           rotulo={rotuloCampanha}
           onEscolher={(v) => onMudar({ trafego, plataforma, campanha: v })}
         />
@@ -864,6 +892,7 @@ export default function CliquesLojasPage() {
         campanha={seg.campanha}
         onMudar={setSeg}
         gastoConfigurado={funil?.gastoConfigurado}
+        gastoParado={funil?.gastoParado}
       />
 
       {/* O FUNIL — acima do bloco de cliques de propósito: dia sem clique de

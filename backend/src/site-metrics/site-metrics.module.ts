@@ -6,6 +6,8 @@ import { SiteMetricsService } from './site-metrics.service';
 import { MetaAdsService } from './meta-ads.service';
 import { GoogleAdsService } from './google-ads.service';
 import { GoogleAdsConversaoService } from './google-ads-conversao.service';
+import { EspelhoGastoSaudeService } from './espelho-gasto-saude.service';
+import { PushModule } from '../push/push.module';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { EvolutionClient } from '../whatsapp-campaign/evolution.client';
 
@@ -26,7 +28,9 @@ import { EvolutionClient } from '../whatsapp-campaign/evolution.client';
  * tracking do site, só garante uma cópia que é nossa.
  */
 @Module({
-  imports: [PrismaModule, AuthModule],
+  // `PushModule` só importa o PrismaModule — não tem como fechar ciclo com
+  // este aqui (o receio registrado no comentário dos providers abaixo).
+  imports: [PrismaModule, AuthModule, PushModule],
   controllers: [SiteMetricsPublicController, SiteMetricsController],
   /**
    * `WhatsappService` + `EvolutionClient` entram como PROVIDERS, e não pelo
@@ -41,6 +45,7 @@ import { EvolutionClient } from '../whatsapp-campaign/evolution.client';
     MetaAdsService,
     GoogleAdsService,
     GoogleAdsConversaoService,
+    EspelhoGastoSaudeService,
     WhatsappService,
     EvolutionClient,
   ],
