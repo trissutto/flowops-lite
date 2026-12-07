@@ -117,6 +117,33 @@ export class SiteMetricsController {
   ) {}
 
   /**
+   * COLETA MANUAL DO GASTO DO META — pra TAPAR BURACO depois de token vencido.
+   *
+   * O cron recolhe só hoje + 6 dias. Quando o `META_ADS_TOKEN` vence e fica
+   * dias sem ninguém trocar (15/10 → 06/12/2026: 52 dias), tudo que é mais
+   * velho que uma semana no dia da troca fica sem gasto pra sempre — e a tela
+   * mostra receita sem custo, ROAS infinito. `?dias=60` volta e preenche.
+   *
+   * É upsert por conta + campanha + dia: rodar duas vezes não duplica nada.
+   * O erro do Meta VOLTA na resposta (token sem `ads_read`, conta fora do
+   * usuário do sistema), igual ao sync do Google logo abaixo.
+   */
+  @Post('meta-ads/sync')
+  async sincronizarMetaAds(@Req() req: any, @Query('dias') dias?: string) {
+    if (req?.user?.role !== 'admin') throw new ForbiddenException('Apenas admin');
+    if (!this.metaAds.configurado()) {
+      return { ok: false, configurado: false, erro: 'Faltam META_ADS_TOKEN ou META_ADS_CONTAS' };
+    }
+    const janela = Math.min(Math.max(Number(dias) || 7, 1), 90);
+    try {
+      const linhas = await this.metaAds.coletar(janela);
+      return { ok: true, configurado: true, dias: janela, linhas };
+    } catch (err) {
+      return { ok: false, configurado: true, erro: String(err).slice(0, 500) };
+    }
+  }
+
+  /**
    * COLETA MANUAL DO GASTO DO GOOGLE — o botão de "será que a credencial
    * presta?".
    *

@@ -1,0 +1,121 @@
+import { MetaAdsService, janelasDeDias } from './meta-ads.service';
+
+describe('janelasDeDias', () => {
+  it('7 dias cabem em UMA janela — o cron continua sendo uma chamada por conta', () => {
+    expect(janelasDeDias('2026-11-30', '2026-12-06', 7)).toEqual([
+      { desde: '2026-11-30', ate: '2026-12-06' },
+    ]);
+  });
+
+  it('período longo vira janelas seguidas, sem buraco e sem dia repetido', () => {
+    const js = janelasDeDias('2026-10-15', '2026-12-06', 7);
+    expect(js[0]).toEqual({ desde: '2026-10-15', ate: '2026-10-21' });
+    expect(js[1].desde).toBe('2026-10-22');
+    expect(js[js.length - 1].ate).toBe('2026-12-06');
+    // Cada janela começa no dia seguinte ao fim da anterior.
+    for (let i = 1; i < js.length; i += 1) {
+      const fimAnterior = new Date(`${js[i - 1].ate}T00:00:00Z`).getTime();
+      const inicio = new Date(`${js[i].desde}T00:00:00Z`).getTime();
+      expect(inicio - fimAnterior).toBe(86_400_000);
+    }
+    // 53 dias em janelas de 7 = 8 janelas (7 cheias + 1 de 4 dias).
+    expect(js).toHaveLength(8);
+  });
+
+  it('um dia só devolve a janela desse dia; fim antes do início devolve nada', () => {
+    expect(janelasDeDias('2026-12-06', '2026-12-06', 7)).toEqual([
+      { desde: '2026-12-06', ate: '2026-12-06' },
+    ]);
+    expect(janelasDeDias('2026-12-06', '2026-12-01', 7)).toEqual([]);
+  });
+});
+
+describe('MetaAdsService.coletar', () => {
+  const linha = (id: string, dia: string, gasto: string) => ({
+    campaign_id: id,
+    campaign_name: `Campanha ${id}`,
+    date_start: dia,
+    spend: gasto,
+    impressions: '10',
+    clicks: '2',
+    actions: [{ action_type: 'landing_page_view', value: '1' }],
+  });
+
+  function montar(respostas: Array<{ ok?: boolean; status?: number; corpo: any }>) {
+    const upsert = jest.fn().mockResolvedValue({});
+    const prisma: any = { metaAdsGastoDia: { upsert } };
+    const config: any = {
+      get: (k: string) =>
+        ({ META_ADS_TOKEN: 'tok', META_ADS_CONTAS: '111', META_ADS_CONTAS_LOJA: '' } as any)[k],
+    };
+    const saude: any = { registrarSucesso: jest.fn(), registrarFalha: jest.fn() };
+    const fila = [...respostas];
+    const fetchMock = jest.fn(async (_url: any, _init?: any) => {
+      const r = fila.shift();
+      if (!r) throw new Error('fetch chamado além do esperado');
+      return {
+        ok: r.ok ?? true,
+        status: r.status ?? 200,
+        json: async () => r.corpo,
+        text: async () => JSON.stringify(r.corpo),
+      } as any;
+    });
+    (global as any).fetch = fetchMock;
+    return { service: new MetaAdsService(prisma, config, saude), upsert, fetchMock };
+  }
+
+  it('segue o paging.next — a 2ª página também é gravada', async () => {
+    const { service, upsert, fetchMock } = montar([
+      {
+        corpo: {
+          data: [linha('1', '2026-12-05', '10.50')],
+          paging: { next: 'https://graph.facebook.com/v19.0/proxima' },
+        },
+      },
+      { corpo: { data: [linha('2', '2026-12-06', '4.25')] } },
+    ]);
+
+    const n = await service.coletar(7);
+
+    expect(n).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][0]).toBe('https://graph.facebook.com/v19.0/proxima');
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(upsert.mock.calls[1][0].create).toMatchObject({
+      contaId: '111',
+      campanhaId: '2',
+      gasto: 4.25,
+      chegadas: 1,
+    });
+  });
+
+  it('recoleta longa pede o Meta em janelas de 7 dias', async () => {
+    // 15 dias = 3 janelas (7 + 7 + 1), uma chamada cada (uma conta só).
+    const { service, fetchMock } = montar([
+      { corpo: { data: [] } },
+      { corpo: { data: [] } },
+      { corpo: { data: [] } },
+    ]);
+
+    await service.coletar(15);
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const faixas = fetchMock.mock.calls.map((c: any[]) =>
+      JSON.parse(new URL(String(c[0])).searchParams.get('time_range') as string),
+    );
+    // Janelas coladas: o início de uma é o dia seguinte ao fim da anterior.
+    for (let i = 1; i < faixas.length; i += 1) {
+      const fim = new Date(`${faixas[i - 1].until}T00:00:00Z`).getTime();
+      const ini = new Date(`${faixas[i].since}T00:00:00Z`).getTime();
+      expect(ini - fim).toBe(86_400_000);
+    }
+  });
+
+  it('erro do Meta SOBE — recoleta que falha não finge que gravou', async () => {
+    const { service } = montar([
+      { ok: false, status: 400, corpo: { error: { message: 'token sem ads_read' } } },
+    ]);
+
+    await expect(service.coletar(7)).rejects.toThrow(/Meta 400 na conta 111/);
+  });
+});

@@ -6,6 +6,31 @@ import { contasDeLoja, contasEcommerce } from '../common/contas-de-anuncio';
 import { EspelhoGastoSaudeService } from './espelho-gasto-saude.service';
 
 /**
+ * Fatia `desde..ate` ('YYYY-MM-DD', as duas pontas inclusas) em janelas de até
+ * `tamanho` dias, em ordem. Pura, pra ter teste.
+ *
+ * Existe por causa da RECOLETA: o cron pede 7 dias e cabe numa chamada, mas
+ * quem volta 50 dias pra tapar buraco de token vencido pediria milhares de
+ * linhas de uma vez — resposta lenta do Meta e estouro do timeout de 30s.
+ */
+export function janelasDeDias(
+  desde: string,
+  ate: string,
+  tamanho = 7,
+): Array<{ desde: string; ate: string }> {
+  const dia = (s: string) => new Date(`${s}T00:00:00.000Z`).getTime();
+  const iso = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  const UM_DIA = 86_400_000;
+  const fim = dia(ate);
+  const passo = Math.max(1, Math.floor(tamanho));
+  const out: Array<{ desde: string; ate: string }> = [];
+  for (let ini = dia(desde); ini <= fim; ini += passo * UM_DIA) {
+    out.push({ desde: iso(ini), ate: iso(Math.min(ini + (passo - 1) * UM_DIA, fim)) });
+  }
+  return out;
+}
+
+/**
  * O GASTO DE ANÚNCIO, ESPELHADO NO POSTGRES.
  *
  * A tela de conversão sabia quanto ENTROU (pedido pago, com `utm_id`) e não
@@ -93,13 +118,29 @@ export class MetaAdsService {
     }
   }
 
-  /** Puxa `dias` dias (contando hoje) de todas as contas configuradas. */
+  /**
+   * Puxa `dias` dias (contando hoje) de todas as contas configuradas.
+   *
+   * Em janelas de 7 dias (`janelasDeDias`): o cron continua sendo UMA chamada
+   * por conta, e a recoleta longa (`POST site-metrics/meta-ads/sync?dias=60`)
+   * vira várias chamadas pequenas em vez de uma que estoura.
+   */
   async coletar(dias = 7): Promise<number> {
     const token = this.token();
     if (!token) return 0;
 
     const desde = this.diaSP(-Math.max(0, dias - 1));
     const ate = this.diaSP(0);
+    let gravadas = 0;
+
+    for (const janela of janelasDeDias(desde, ate, 7)) {
+      gravadas += await this.gravarJanela(janela.desde, janela.ate, token);
+    }
+    return gravadas;
+  }
+
+  /** Busca e grava UMA janela de todas as contas. Erro do Meta sobe. */
+  private async gravarJanela(desde: string, ate: string, token: string): Promise<number> {
     let gravadas = 0;
 
     for (const conta of this.todasAsContas()) {
@@ -150,15 +191,27 @@ export class MetaAdsService {
       access_token: token,
     });
 
-    const url = `${this.graph}/act_${conta}/insights?${params}`;
-    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) {
-      const corpo = await res.text().catch(() => '');
-      throw new Error(`Meta ${res.status} na conta ${conta}: ${corpo.slice(0, 300)}`);
+    // O Meta PAGINA: passou de `limit` linhas, o resto vem em `paging.next`.
+    // Ler só a primeira página era cortar o período calado — conta com muitas
+    // campanhas perderia os últimos dias da janela sem erro nenhum. O teto de
+    // páginas é só freio de laço infinito; estourar é erro, não corte.
+    const dados: any[] = [];
+    let url: string | null = `${this.graph}/act_${conta}/insights?${params}`;
+    for (let pagina = 0; url; pagina += 1) {
+      if (pagina >= 40) {
+        throw new Error(`Meta devolveu mais de 40 páginas na conta ${conta} (${desde}..${ate})`);
+      }
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+      if (!res.ok) {
+        const corpo = await res.text().catch(() => '');
+        throw new Error(`Meta ${res.status} na conta ${conta}: ${corpo.slice(0, 300)}`);
+      }
+      const json = (await res.json()) as { data?: any[]; paging?: { next?: string } };
+      dados.push(...(json.data || []));
+      url = json.paging?.next || null;
     }
-    const json = (await res.json()) as { data?: any[] };
 
-    return (json.data || []).map((d) => ({
+    return dados.map((d) => ({
       campanhaId: String(d.campaign_id),
       campanhaNome: d.campaign_name ? String(d.campaign_name).slice(0, 200) : null,
       // `date_start` vem 'YYYY-MM-DD'; `new Date()` disso é meia-noite UTC, que
