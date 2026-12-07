@@ -275,6 +275,44 @@ export const trackSizeSwitch = (product: TrackableProduct, tamanho: string) =>
   track('size_switch', { size: tamanho }, { items: [toTrackedItem(product, { tamanho })] });
 export const trackAddToCartBlocked = (product: TrackableProduct, reason: 'size_missing' | 'sold_out' | 'color_missing') =>
   track('add_to_cart_blocked', { reason }, { items: [toTrackedItem(product)] });
+
+/**
+ * COMO A FOLHA DE TAMANHOS TERMINA QUANDO ELA NÃO ESCOLHE (07/12).
+ *
+ * Medido em 14 dias: 301 pessoas bateram na trava do tamanho. Das que tocaram
+ * num número depois, 81% puseram a peça na sacola (113 de 139); das que NÃO
+ * tocaram, 9% (14 de 162). A folha funciona pra quem escolhe — e sobre as 162
+ * que não escolheram o site não sabia NADA: se fecharam no X, se o dedo
+ * escapou pra fora, se foram ver a tabela de medidas ou se largaram a página.
+ * Cada uma dessas pede um conserto diferente.
+ *
+ * Só o desfecho SEM escolha vira evento. Quem escolhe já aparece no
+ * `size_switch` e no `add_to_cart` com `origem: 'folha'` — repetir aqui só
+ * dobraria o volume.
+ *
+ *  - `backdrop`     tocou fora da folha
+ *  - `close_button` fechou no X
+ *  - `escape`       tecla Esc (PC)
+ *  - `size_guide`   trocou a folha pela tabela de medidas ("não sei meu número")
+ *  - `left_page`    saiu da página com a folha aberta (voltar, fechar a aba)
+ */
+export type MotivoFolhaFechada = 'backdrop' | 'close_button' | 'escape' | 'size_guide' | 'left_page';
+export const trackSizeSheetClosed = (product: TrackableProduct, reason: MotivoFolhaFechada) =>
+  track('size_sheet_closed', { reason }, { items: [toTrackedItem(product)] });
+
+/**
+ * TOQUE NUM NÚMERO ESGOTADO — "o meu acabou" (07/12).
+ *
+ * É a outra metade de quem não escolhe: a grade tem número, só não tem o DELA.
+ * `origem` diz em qual das três grades foi (a da página, a da folha ou a da
+ * barra fixa). O tamanho vai em `size`, igual ao `size_switch`, pra cair na
+ * mesma coluna do painel.
+ */
+export const trackSizeUnavailableClick = (
+  product: TrackableProduct,
+  tamanho: string,
+  origem: 'pagina' | 'folha' | 'barra',
+) => track('size_unavailable_click', { size: tamanho, origem }, { items: [toTrackedItem(product, { tamanho })] });
 export const trackCheckoutSubmission = (method: 'pix' | 'card') =>
   track('checkout_submission', { method });
 export const trackCheckoutError = (

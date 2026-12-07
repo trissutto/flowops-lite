@@ -1970,6 +1970,8 @@ const ROTULOS_EVENTO: Record<string, string> = {
   color_switch: 'Escolha de cor',
   size_switch: 'Escolha de tamanho',
   add_to_cart_blocked: 'Sacola bloqueada',
+  size_sheet_closed: 'Folha de tamanhos fechada sem escolher',
+  size_unavailable_click: 'Toque em tamanho esgotado',
   add_shipping_info: 'Frete escolhido',
   add_payment_info: 'Pagamento escolhido',
   checkout_submission: 'Tentativa de pagamento',
@@ -1986,7 +1988,14 @@ const ROTULOS_EVENTO: Record<string, string> = {
 
 const ROTULOS_CODIGO: Record<string, string> = {
   size_missing: 'Tamanho não escolhido',
+  color_missing: 'Cor não escolhida',
   sold_out: 'Produto esgotado',
+  // Como a folha de tamanhos foi fechada (evento `size_sheet_closed`).
+  backdrop: 'Tocou fora da folha',
+  close_button: 'Fechou no X',
+  escape: 'Fechou pela tecla Esc',
+  size_guide: 'Foi ver a tabela de medidas',
+  left_page: 'Saiu da página com a folha aberta',
   card_declined: 'Cartão não aprovado',
   catalog_unavailable: 'Produto, estoque ou preço alterado',
   coupon_invalid: 'Cupom não aceito',

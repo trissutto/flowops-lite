@@ -157,6 +157,7 @@ export function SizePill({
   onSelect,
   size = 'md',
   className,
+  onUnavailableTap,
 }: {
   label: string;
   selected?: boolean;
@@ -166,12 +167,22 @@ export function SizePill({
   size?: 'md' | 'lg';
   /** A PDP põe a grade inteira numa linha: `w-full min-w-0` pra encolher. */
   className?: string;
+  /**
+   * TOQUE NO NÚMERO ESGOTADO (07/12). Botão `disabled` não dispara clique —
+   * então "o meu número acabou" era invisível: a cliente tocava no 52
+   * riscado, nada acontecia, e o site não ficava sabendo que era o 52 que ela
+   * queria. Com este prop a pílula troca `disabled` por `aria-disabled`
+   * (mesma aparência, mesmo anúncio no leitor de tela) e o toque chega aqui.
+   * Continua NÃO selecionando nada.
+   */
+  onUnavailableTap?: () => void;
 }) {
   return (
     <button
       type="button"
-      onClick={onSelect}
-      disabled={disabled}
+      onClick={disabled ? onUnavailableTap : onSelect}
+      disabled={disabled && !onUnavailableTap}
+      aria-disabled={disabled && onUnavailableTap ? true : undefined}
       aria-pressed={selected}
       aria-label={disabled ? `Tamanho ${label} esgotado` : `Tamanho ${label}`}
       className={cn(

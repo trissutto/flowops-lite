@@ -15,7 +15,15 @@ import { useCartStore } from '@/store/cart';
 import { useLookOfferStore } from '@/store/look-offer';
 import { useUiStore } from '@/store/ui';
 import { useWishlistStore } from '@/store/wishlist';
-import { trackAddToCart, trackAddToCartBlocked, trackSizeSwitch, trackViewItem } from '@/lib/tracking';
+import {
+  trackAddToCart,
+  trackAddToCartBlocked,
+  trackSizeSheetClosed,
+  trackSizeSwitch,
+  trackSizeUnavailableClick,
+  trackViewItem,
+  type MotivoFolhaFechada,
+} from '@/lib/tracking';
 import { useMounted, useNearViewport } from '@/hooks';
 import { cn, discountPercent, formatPrice } from '@/lib/utils';
 import { codigoDaVariacao } from '@/lib/commerce/variacao';
@@ -153,6 +161,20 @@ export function BuyBox({
   const [seletorTamanhoRef, seletorTamanhoPerto] = useNearViewport<HTMLDivElement>();
   /** Folha de tamanhos — sobe quando ela tenta comprar sem ter escolhido. */
   const [folhaTamanho, setFolhaTamanho] = useState(false);
+  /**
+   * A FOLHA QUE ABRIU E AINDA NÃO TEVE DESFECHO REGISTRADO (07/12) — guarda a
+   * peça enquanto a folha está aberta, `null` fora disso.
+   *
+   * Em 14 dias, 162 das 301 pessoas que bateram na trava do tamanho não
+   * tocaram em número nenhum, e só 14 delas compraram. O site não sabia como
+   * essas 162 saíram da folha. Agora cada abertura termina em exatamente UM
+   * registro: ou a escolha (o `size_switch` + `add_to_cart` de sempre), ou um
+   * `size_sheet_closed` com o motivo.
+   *
+   * É ref, não estado: quem lê é o `pagehide` e o desmonte, que rodam fora do
+   * ciclo de render — e trocar o valor não pode redesenhar a página.
+   */
+  const folhaSemDesfecho = useRef<Product | null>(null);
   const { toast } = useToast();
   const mounted = useMounted();
   const addToCart = useCartStore((s) => s.add);
@@ -257,6 +279,42 @@ export function BuyBox({
    * escolhe e já põe na sacola. O destaque vermelho continua atrás, pra quem
    * fecha a folha e volta pra página.
    */
+  /**
+   * Fecha a conta da folha aberta. `null` = terminou em ESCOLHA (não vira
+   * evento, o `size_switch` já conta). Chamar ANTES de fechar a folha; a
+   * segunda chamada da mesma abertura não registra nada.
+   */
+  function desfechoDaFolha(motivo: MotivoFolhaFechada | null) {
+    const peca = folhaSemDesfecho.current;
+    if (!peca) return;
+    folhaSemDesfecho.current = null;
+    if (motivo) trackSizeSheetClosed(peca, motivo);
+  }
+
+  /**
+   * SAIU DA PÁGINA COM A FOLHA ABERTA — o botão "voltar" do celular, fechar a
+   * aba, ou a navegação que desmonta a PDP. Nenhum desses passa pelo
+   * `onClose` da folha.
+   *
+   * `capture`: o gerenciador de eventos descarrega a fila no MESMO `pagehide`
+   * (ver `flushBeacon`), e ele se registrou antes. Sem `capture` este ouvinte
+   * rodaria depois da descarga e o evento ficaria numa fila que ninguém mais
+   * lê. O `track` enfileira na hora, então dá tempo.
+   */
+  useEffect(() => {
+    const saiu = () => {
+      const peca = folhaSemDesfecho.current;
+      if (!peca) return;
+      folhaSemDesfecho.current = null;
+      trackSizeSheetClosed(peca, 'left_page');
+    };
+    window.addEventListener('pagehide', saiu, { capture: true });
+    return () => {
+      window.removeEventListener('pagehide', saiu, { capture: true });
+      saiu();
+    };
+  }, []);
+
   function handleAdd() {
     // A COR VEM ANTES (dono, 20/08): sem ela nem a folha de tamanhos abre —
     // escolher número de uma cor que não existe é comprar no escuro.
@@ -272,6 +330,7 @@ export function BuyBox({
       // porta pra parede. Aí vale o caminho antigo: acende o passo e mostra a
       // legenda de esgotado.
       if (product.sizes.some((s) => s.available)) {
+        folhaSemDesfecho.current = product;
         setFolhaTamanho(true);
       } else {
         document.getElementById('seletor-tamanho')?.scrollIntoView({ block: 'center' });
@@ -341,6 +400,7 @@ export function BuyBox({
   function escolherNaFolha(tamanho: string) {
     setSize(tamanho);
     setSizeError(false);
+    desfechoDaFolha(null);
     setFolhaTamanho(false);
     trackSizeSwitch(product, tamanho);
     adicionar(tamanho, 'folha');
@@ -474,6 +534,7 @@ export function BuyBox({
               label={option.label}
               selected={size === option.label}
               disabled={!option.available}
+              onUnavailableTap={() => trackSizeUnavailableClick(product, option.label, 'pagina')}
               onSelect={() => {
                 // TAMANHO SEM COR NÃO EXISTE (dono, 20/08): o toque não é
                 // perdido nem vira erro mudo — a página rola até a grade de
@@ -705,6 +766,7 @@ export function BuyBox({
       <Overlay
         open={folhaTamanho}
         onClose={() => setFolhaTamanho(false)}
+        onCloseReason={desfechoDaFolha}
         side="bottom"
         label="Escolha o tamanho"
         className="rounded-t-lg pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:mx-auto sm:w-[min(480px,92vw)]"
@@ -730,6 +792,7 @@ export function BuyBox({
                 className="w-full min-w-0 px-0"
                 label={option.label}
                 disabled={!option.available}
+                onUnavailableTap={() => trackSizeUnavailableClick(product, option.label, 'folha')}
                 onSelect={() => escolherNaFolha(option.label)}
               />
             ))}
@@ -747,6 +810,7 @@ export function BuyBox({
               o respiro de baixo da folha absorvem os 12 px de cada lado). */}
           <AbrirTabelaDeMedidas
             onAbrir={() => {
+              desfechoDaFolha('size_guide');
               setFolhaTamanho(false);
               setSizeChartOpen(true);
             }}
@@ -798,6 +862,7 @@ export function BuyBox({
                     className="w-full min-w-0 px-0 py-3"
                     label={option.label}
                     disabled={!option.available}
+                    onUnavailableTap={() => trackSizeUnavailableClick(product, option.label, 'barra')}
                     onSelect={() => escolherNaBarra(option.label)}
                   />
                 ))}

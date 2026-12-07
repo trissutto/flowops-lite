@@ -32,6 +32,9 @@ const semAssinatura = () => () => {};
 
 type Side = 'right' | 'left' | 'bottom' | 'center';
 
+/** Por onde o overlay foi fechado: toque fora, botão X ou tecla Esc. */
+export type OverlayCloseReason = 'backdrop' | 'close_button' | 'escape';
+
 const PANEL_POSITION: Record<Side, string> = {
   right: 'inset-y-0 right-0 h-full',
   left: 'inset-y-0 left-0 h-full',
@@ -49,6 +52,14 @@ const HIDDEN_TRANSFORM: Record<Side, string> = {
 interface OverlayProps {
   open: boolean;
   onClose: () => void;
+  /**
+   * POR ONDE ela fechou — chamado ANTES do `onClose`, só nos três caminhos
+   * que são do overlay (toque fora, X, Esc). Opcional: quem não mede não
+   * precisa saber. Existe porque `onClose` sozinho junta as três saídas numa
+   * só, e na folha de tamanhos a diferença é a resposta ("desistiu" × "errou
+   * o dedo fora da folha").
+   */
+  onCloseReason?: (motivo: OverlayCloseReason) => void;
   side?: Side;
   /** Título acessível — obrigatório: vira aria-label do dialog. */
   label: string;
@@ -63,6 +74,7 @@ interface OverlayProps {
 export function Overlay({
   open,
   onClose,
+  onCloseReason,
   side = 'right',
   label,
   showClose = true,
@@ -75,7 +87,11 @@ export function Overlay({
   const noCliente = useSyncExternalStore(semAssinatura, () => true, () => false);
 
   useLockScroll(open);
-  useEscapeKey(open, onClose);
+  const fechar = (motivo: OverlayCloseReason) => {
+    onCloseReason?.(motivo);
+    onClose();
+  };
+  useEscapeKey(open, () => fechar('escape'));
 
   // Painel fechado sai da navegação por teclado e do leitor de tela.
   // `noCliente` nas dependências: a mudança pro portal cria um painel NOVO,
@@ -101,7 +117,7 @@ export function Overlay({
     <>
       <div
         aria-hidden
-        onClick={onClose}
+        onClick={() => fechar('backdrop')}
         style={{ pointerEvents: open ? 'auto' : 'none' }}
         className={cn(
           'fixed inset-0 bg-ink/40 backdrop-blur-sm transition-opacity duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]',
@@ -132,7 +148,7 @@ export function Overlay({
         {showClose && (
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => fechar('close_button')}
             aria-label="Fechar"
             className="absolute top-5 right-5 z-10 flex size-10 items-center justify-center rounded-pill bg-surface/90 text-ink shadow-sm backdrop-blur transition-colors hover:bg-surface"
           >

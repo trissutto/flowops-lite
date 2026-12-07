@@ -3,6 +3,7 @@ import 'server-only';
 import type { Robo } from '../bot-detect';
 import type { TrackingEvent } from '../types';
 import type { Dispositivo } from '../dispositivo';
+import { classificarClique } from '../clique-pago';
 
 /**
  * CÓPIA NOSSA DOS CLIQUES DE LOJA.
@@ -81,6 +82,18 @@ const PARAMETROS_SEGUROS: Partial<Record<string, readonly string[]>> = {
   color_switch: ['color'],
   size_switch: ['size'],
   add_to_cart_blocked: ['reason'],
+  /**
+   * POR ONDE A PEÇA ENTROU NA SACOLA (07/12) — `barra`, `botao` ou `folha`.
+   *
+   * O `trackAddToCart` carimba a origem desde 22/08, justamente pra medir se
+   * a folha e a barra puxam venda ou só mudam o nome do clique — e ela morria
+   * AQUI, porque `add_to_cart` não tinha entrada nesta lista. Nenhuma linha
+   * do banco tem a chave. Mesma família da poda do UTM e do `results_count`.
+   * (No backend `origem` é campo de contexto, vale pra qualquer evento.)
+   */
+  add_to_cart: ['origem'],
+  size_sheet_closed: ['reason'],
+  size_unavailable_click: ['size', 'origem'],
   add_shipping_info: ['shipping_tier'],
   add_payment_info: ['payment_type'],
   checkout_submission: ['method'],
@@ -263,16 +276,18 @@ export async function persistirEventosSite(
      * mesmo last-click do Meta e do GA4 — bate com o Gerenciador, mas não se
      * confunde com "esta visita veio do anúncio".
      */
-    // `gbraid`/`wbraid` são o clique do Google em iOS/ITP — mesma plataforma.
-    const gclid = texto(attr?.gclid) || texto(attr?.gbraid) || texto(attr?.wbraid);
-    const fbclid = texto(attr?.fbclid);
-    const midiaPaga = /^(cpc|ppc|paid|paid_social|paidsocial|paid-social)$/i.test(midia ?? '');
-    if (gclid || fbclid || midiaPaga) {
-      dados.pago = true;
-      // Os dois ids ao mesmo tempo só acontece com URL montada na mão; o
-      // Google ganha por ser o que reescreve a URL de destino sozinho.
-      dados.plataforma = gclid ? 'google' : fbclid ? 'meta' : (canal ?? 'nao-identificada');
-    }
+    /**
+     * ⚠️ `fbclid` SOZINHO NÃO É MAIS PROVA (07/12): o Facebook pendura o id
+     * em todo link de saída, inclusive post orgânico e link da bio — 645
+     * sessões numa semana apareciam como "Meta pago sem campanha" sem ninguém
+     * ter pago por elas. A regra inteira, com o porquê e os testes, mora em
+     * `clique-pago.ts`. A plataforma continua sendo carimbada mesmo sem
+     * `pago`: o id prova que o clique saiu do Meta, só não prova que foi
+     * anúncio.
+     */
+    const clique = classificarClique(attr);
+    if (clique.pago) dados.pago = true;
+    if (clique.plataforma) dados.plataforma = clique.plataforma;
 
     return {
       evento: e.event,
