@@ -55,6 +55,13 @@ export interface CorApi {
   nome: string;
   estoque: number;
   preco: number;
+  /**
+   * ESTA COR está em Novidades (12/12/2026) — a retaguarda marca "chegou
+   * hoje" cor a cor. `false` = a peça pode estar lá por outra cor, esta não:
+   * o card dela não leva o selo "novo". Ausente = resposta antiga, vale o
+   * `lancamento` da peça.
+   */
+  lancamento?: boolean;
   swatch: {
     tipo: 'cor' | 'foto';
     hex: string | null;
@@ -101,6 +108,12 @@ export interface PecaApi {
   imagens: Array<{ src: string; alt?: string }>;
   modelagem: string | null; composicao: string | null;
   destaque: boolean; lancamento: boolean;
+  /**
+   * A listagem de NOVIDADES devolveu a peça só com as cores que entraram
+   * (12/12/2026 — "chegou reposição no off white e vermelho"). `cores` já vem
+   * cortado; a marca serve pro card sair DA COR mesmo quando sobra uma só.
+   */
+  coresRecortadas?: boolean;
   /** `true` = tem desconto de verdade (é o que monta o Outlet). */
   promocao: boolean;
   /**
@@ -250,9 +263,27 @@ export function explodirPorCor(p: PecaApi): Product[] {
   }
   const distintas = [...porRotulo.values()];
 
-  if (distintas.length < 2) return [base];
+  /**
+   * NOVIDADE POR COR (dono, 12/12/2026) — a peça que entrou em Novidades só
+   * com ALGUMAS cores chega aqui recortada (`coresRecortadas`). Aí o card tem
+   * de ser o DA COR mesmo quando sobra uma só: o card único de sempre leva a
+   * capa e a grade da peça inteira, e anunciaria em Novidades justamente a
+   * cor que não chegou. Recortada sem nenhuma cor com foto não vira card.
+   */
+  if (p.coresRecortadas && distintas.length === 0) return [];
+  if (distintas.length < 2 && !p.coresRecortadas) {
+    // Card único: o selo "novo" é da cor que ele mostra, quando há uma só.
+    if (distintas.length === 1 && distintas[0].lancamento === false && base.badges?.includes('novo')) {
+      const semNovo = base.badges.filter((b) => b !== 'novo');
+      return [{ ...base, badges: semNovo.length ? semNovo : undefined }];
+    }
+    return [base];
+  }
   return distintas.map((c) => {
-    const badges: Product['badges'] = (base.badges ?? []).filter((b) => b !== 'ultimas-pecas');
+    const badges: Product['badges'] = (base.badges ?? []).filter(
+      // "Novo" é POR COR: a cor que não chegou agora não leva o selo.
+      (b) => b !== 'ultimas-pecas' && !(b === 'novo' && c.lancamento === false),
+    );
     // "Últimas peças" honesto por COR — é o estoque dela que conta aqui.
     if (c.estoque > 0 && c.estoque <= 3) badges.push('ultimas-pecas');
     return {

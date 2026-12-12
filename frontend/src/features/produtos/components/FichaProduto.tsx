@@ -13,7 +13,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Image as ImageIcon, Loader2, Package, Save, Search, Truck } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Image as ImageIcon, Loader2, Package, Save, Search, Truck } from 'lucide-react';
 import { api } from '@/lib/api';
 import { assinaturaDaCor, espelharCor, statusNoSelect } from '@/lib/ficha-cor-espelho';
 import { SelectAtributoPeca, type Atributo, type AtributosPorTipo, type TipoAtributo } from '@/components/SelectAtributoPeca';
@@ -71,6 +71,23 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
    */
   const [novidade, setNovidade] = useState(false);
   const [renovar, setRenovar] = useState(false);
+  /**
+   * NOVIDADE POR COR (dono, 12/12/2026): "chegou reposição no off white e
+   * vermelho, mas se eu selecionar vão todas as cores". `soCores` troca a
+   * marcação da peça inteira pela das cores escolhidas em `coresNov` — no
+   * site a vitrine é um card por cor, e só os dessas cores sobem.
+   */
+  const [soCores, setSoCores] = useState(false);
+  const [coresNov, setCoresNov] = useState<string[]>([]);
+
+  /** O estado dos controles de Novidades sai SEMPRE do que o servidor devolveu. */
+  function espelharNovidade(n: VitrinesPeca['novidade']) {
+    const porCor = n?.modo === 'cores';
+    setNovidade(!!n?.manual || porCor);
+    setSoCores(porCor);
+    setCoresNov(porCor ? (n?.cores ?? []).filter((c) => c.viva).map((c) => c.cor) : []);
+    setRenovar(false);
+  }
 
   useEffect(() => {
     let vivo = true;
@@ -83,8 +100,7 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
         setDados(d);
         setCats(d?.categorias ?? []);
         setSubs(d?.subcategorias ?? []);
-        setNovidade(!!d?.novidade?.manual);
-        setRenovar(false);
+        espelharNovidade(d?.novidade);
       })
       .catch((e: unknown) => {
         if (vivo) setErro((e as Error)?.message || 'Não consegui ler as vitrines');
@@ -128,6 +144,12 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
   }
 
   async function salvar() {
+    // "Só as cores que eu escolher" sem cor nenhuma não é pedido — avisa aqui,
+    // antes de ir ao servidor (que recusaria do mesmo jeito).
+    if (novidade && soCores && coresNov.length === 0) {
+      setErro('Escolha pelo menos uma cor pra subir em Novidades — ou volte pra "Todas as cores".');
+      return;
+    }
     setSalvando(true);
     setErro(null);
     try {
@@ -140,6 +162,8 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
             subcategorias: subs,
             novidade,
             renovarNovidade: novidade && renovar,
+            // `null` = a peça inteira (todas as cores), como desde 27/11.
+            novidadeCores: novidade && soCores ? coresNov : null,
           }),
         },
       );
@@ -147,8 +171,7 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
       setDados(r);
       setCats(r?.categorias ?? []);
       setSubs(r?.subcategorias ?? []);
-      setNovidade(!!r?.novidade?.manual);
-      setRenovar(false);
+      espelharNovidade(r?.novidade);
       setSalvo(true);
     } catch (e: unknown) {
       setErro((e as Error)?.message || 'Não consegui salvar');
@@ -183,8 +206,40 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
     iso ? new Date(new Date(iso).getTime() + dias * 86_400_000).toLocaleDateString('pt-BR') : '—';
   const hojeMais = (dias: number) => new Date(Date.now() + dias * 86_400_000).toLocaleDateString('pt-BR');
   const quemMarcou = fichaNov?.manualPor ? ` por ${fichaNov.manualPor}` : '';
+  /* ── Por cor: o que dá pra marcar, o que está gravado e o que a tela pede agora. */
+  const coresDaPeca = fichaNov?.coresDisponiveis ?? [];
+  const podeEscolherCor = coresDaPeca.length > 1;
+  const coresGravadas = (fichaNov?.cores ?? []).filter((c) => c.viva).map((c) => c.cor);
+  const gravadoPorCor = fichaNov?.modo === 'cores';
+  const mesmasCores =
+    gravadoPorCor &&
+    coresGravadas.length === coresNov.length &&
+    coresGravadas.every((c) => coresNov.includes(c));
+  const listaCores = (nomes: string[]) =>
+    nomes.length <= 1 ? (nomes[0] ?? '') : `${nomes.slice(0, -1).join(', ')} e ${nomes[nomes.length - 1]}`;
+  // Enquanto a peça ainda é nova POR IDADE, todas as cores aparecem de qualquer
+  // jeito — a tela diz, pra ninguém marcar duas cores e ver quatro no site.
+  const avisoIdade = fichaNov?.porIdade
+    ? ` Atenção: a peça ainda está nas Novidades por idade até ${maisDias(fichaNov.publicadoEm, janelaNov)} — até lá o site mostra todas as cores.`
+    : '';
   let textoNov: string;
-  if (novidade && fichaNov?.manual && renovar) {
+  if (novidade && soCores && coresNov.length === 0) {
+    textoNov = 'Clique nas cores que chegaram — só elas sobem pra Novidades. As outras cores da peça ficam de fora.';
+  } else if (novidade && soCores && mesmasCores && !renovar) {
+    textoNov = `No site só ${listaCores(coresNov)} ${coresNov.length > 1 ? 'estão' : 'está'} em Novidades · ${
+      coresNov.length > 1 ? 'saem sozinhas' : 'sai sozinha'
+    } em ${dataBr(fichaNov?.ate)} (${janelaNov} dias).${avisoIdade}`;
+  } else if (novidade && soCores) {
+    textoNov = `Ao salvar, só ${listaCores(coresNov)} ${coresNov.length > 1 ? 'sobem' : 'sobe'} pra Novidades${
+      renovar ? ' com a data de HOJE' : ' (cor que já estava marcada mantém a data; a nova entra como chegada de HOJE)'
+    } — as outras cores ficam de fora.${avisoIdade}`;
+  } else if (novidade && gravadoPorCor) {
+    textoNov = `Ao salvar, a peça INTEIRA entra nas Novidades como chegada de HOJE — todas as cores, não só ${listaCores(coresGravadas)}.`;
+  } else if (!novidade && gravadoPorCor) {
+    textoNov = `Ao salvar, ${listaCores(coresGravadas)} ${coresGravadas.length > 1 ? 'saem' : 'sai'} das Novidades${
+      fichaNov?.porIdade ? ` (a peça continua lá por idade até ${maisDias(fichaNov.publicadoEm, janelaNov)})` : ''
+    }.`;
+  } else if (novidade && fichaNov?.manual && renovar) {
     textoNov = `Ao salvar, a marcação volta pra HOJE — sai sozinha em ${hojeMais(janelaNov)}.`;
   } else if (novidade && fichaNov?.manual) {
     textoNov = `Marcada${quemMarcou} em ${dataBr(fichaNov.manualEm)} · sai sozinha em ${dataBr(fichaNov.ate)} (${janelaNov} dias).`;
@@ -294,7 +349,7 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
               no ar agora{fichaNov.motivo === 'idade' ? ' · por idade' : ''}
             </span>
           )}
-          {novidade && fichaNov?.manual && (
+          {novidade && (fichaNov?.manual || gravadoPorCor) && (
             <button
               type="button"
               onClick={() => {
@@ -307,6 +362,82 @@ export function VitrinesDoSite({ ref_, arvore }: { ref_: string; arvore: ArvoreS
             </button>
           )}
         </div>
+        {/*
+          QUAIS CORES SOBEM (dono, 12/12/2026). Só aparece com a peça marcada e
+          mais de uma cor no cadastro. O número ao lado da cor é o estoque da
+          rede: cor zerada pode ser marcada, mas só aparece no site quando a
+          peça entrar (e enquanto a marcação valer).
+        */}
+        {novidade && podeEscolherCor && (
+          <div className="space-y-1.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="text-[10px] font-bold uppercase text-amber-800">Quais cores sobem?</span>
+              <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-700">
+                <input
+                  type="radio"
+                  name={`novidade-cores-${ref_}`}
+                  checked={!soCores}
+                  onChange={() => {
+                    setSalvo(false);
+                    setErro(null);
+                    setSoCores(false);
+                  }}
+                  className="accent-amber-600"
+                />
+                Todas as cores
+              </label>
+              <label className="flex items-center gap-1.5 cursor-pointer select-none text-xs text-slate-700">
+                <input
+                  type="radio"
+                  name={`novidade-cores-${ref_}`}
+                  checked={soCores}
+                  onChange={() => {
+                    setSalvo(false);
+                    setErro(null);
+                    setSoCores(true);
+                  }}
+                  className="accent-amber-600"
+                />
+                Só as cores que eu escolher
+              </label>
+            </div>
+            {soCores && (
+              <div className="flex flex-wrap gap-1.5">
+                {coresDaPeca.map((c) => {
+                  const marcada = coresNov.includes(c.cor);
+                  return (
+                    <button
+                      key={c.cor}
+                      type="button"
+                      aria-pressed={marcada}
+                      title={
+                        c.estoque > 0
+                          ? `${c.estoque} peça(s) na rede`
+                          : 'Sem estoque agora — só aparece no site quando a peça entrar'
+                      }
+                      onClick={() => {
+                        setSalvo(false);
+                        setErro(null);
+                        setCoresNov((a) => (marcada ? a.filter((x) => x !== c.cor) : [...a, c.cor]));
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ${
+                        marcada
+                          ? 'border-amber-600 bg-amber-500 text-white font-bold'
+                          : 'border-slate-300 bg-white text-slate-700 hover:border-amber-400'
+                      }`}
+                    >
+                      {marcada && <Check className="w-3 h-3" />}
+                      {c.cor}
+                      <span className={`text-[10px] ${marcada ? 'text-amber-100' : c.estoque > 0 ? 'text-slate-400' : 'text-rose-500'}`}>
+                        {c.estoque > 0 ? c.estoque : 'sem estoque'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
         <p className="text-[11px] text-slate-600">{textoNov}</p>
       </div>
 

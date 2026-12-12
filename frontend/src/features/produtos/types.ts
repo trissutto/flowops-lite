@@ -128,6 +128,16 @@ export type FichaNovidade = {
   publicadoEm: string | null;
   ate: string | null;
   janelaDias: number;
+  /**
+   * NOVIDADE POR COR (dono, 12/12/2026): 'todas' = a peça inteira marcada,
+   * 'cores' = só as cores de `cores` que estão vivas, null = sem marcação.
+   * Opcionais: backend antigo não manda.
+   */
+  modo?: 'todas' | 'cores' | null;
+  /** O carimbo "chegou hoje" de cada cor marcada (viva ou vencida). */
+  cores?: Array<{ cor: string; viva: boolean; em: string; por: string | null; ate: string | null }>;
+  /** As cores da peça no cadastro, com o estoque da rede — o que dá pra marcar. */
+  coresDisponiveis?: Array<{ cor: string; estoque: number }>;
 };
 
 export type VitrinesPeca = {

@@ -1,9 +1,14 @@
 import {
   chaveOrdemNovidade,
   decidirNovidade,
+  decidirNovidadeDaPeca,
   fichaNovidade,
+  fichaNovidadeCores,
+  gravarNovidadeCores,
   instante,
   janelaNovidadeDias,
+  lerNovidadeCores,
+  recortarCoresDaNovidade,
 } from './novidade-do-site';
 
 const DIA = 24 * 60 * 60 * 1000;
@@ -164,5 +169,177 @@ describe('fichaNovidade — o que a retaguarda mostra', () => {
   it('nada de nada: fora, sem datas', () => {
     const f = fichaNovidade({}, AGORA, 60);
     expect(f).toMatchObject({ noAr: false, motivo: null, manual: false, porIdade: false, ate: null, publicadoEm: null });
+  });
+});
+
+/* ── NOVIDADE POR COR (dono, 12/12/2026) ─────────────────────────────────── */
+
+describe('lerNovidadeCores / gravarNovidadeCores', () => {
+  it('lê o JSON do banco com a cor normalizada', () => {
+    const m = lerNovidadeCores({ ' off white ': { em: diasAtras(2).toISOString(), por: 'ana' } });
+    expect([...m.keys()]).toEqual(['OFF WHITE']);
+    expect(m.get('OFF WHITE')).toEqual({ em: AGORA - 2 * DIA, por: 'ana' });
+  });
+  it('campo torto vira vazio em vez de derrubar o catálogo', () => {
+    expect(lerNovidadeCores(null).size).toBe(0);
+    expect(lerNovidadeCores('{quebrado').size).toBe(0);
+    expect(lerNovidadeCores(['PRETO']).size).toBe(0);
+    expect(lerNovidadeCores({ PRETO: { em: 'não é data' }, '': { em: AGORA } }).size).toBe(0);
+  });
+  it('ida e volta; mapa vazio grava null (sem marcação)', () => {
+    const m = lerNovidadeCores({ VERMELHO: { em: new Date(AGORA).toISOString(), por: null } });
+    expect(lerNovidadeCores(gravarNovidadeCores(m))).toEqual(m);
+    expect(gravarNovidadeCores(new Map())).toBeNull();
+  });
+});
+
+describe('decidirNovidadeDaPeca — a reposição do off white e do vermelho', () => {
+  const CORES = ['MARINHO', 'OFF WHITE', 'PRETO', 'VERMELHO'];
+  const marcadas = {
+    'OFF WHITE': { em: diasAtras(1).toISOString(), por: 'dono' },
+    VERMELHO: { em: diasAtras(1).toISOString(), por: 'dono' },
+  };
+
+  it('peça velha com duas cores marcadas: entra só com as duas', () => {
+    const d = decidirNovidadeDaPeca({ publicadoEm: diasAtras(300), novidadeCores: marcadas }, CORES, AGORA, 60);
+    expect(d.lancamento).toBe(true);
+    expect(d.motivo).toBe('manual');
+    expect(d.soAlgumasCores).toBe(true);
+    expect(Object.fromEntries(d.cores)).toEqual({
+      MARINHO: false, 'OFF WHITE': true, PRETO: false, VERMELHO: true,
+    });
+    // Chegou ontem = entra pela data da marcação, e sai 60 dias depois dela.
+    expect(d.entrouEm).toBe(AGORA - 1 * DIA);
+    expect(d.ate).toBe(AGORA + 59 * DIA);
+  });
+
+  it('sem carimbo de cor nada muda: vale a decisão da peça', () => {
+    const velha = decidirNovidadeDaPeca({ publicadoEm: diasAtras(300) }, CORES, AGORA, 60);
+    expect(velha.lancamento).toBe(false);
+    expect([...velha.cores.values()].every((v) => v === false)).toBe(true);
+    const nova = decidirNovidadeDaPeca({ publicadoEm: diasAtras(5) }, CORES, AGORA, 60);
+    expect(nova.lancamento).toBe(true);
+    expect(nova.soAlgumasCores).toBe(false);
+    expect([...nova.cores.values()].every((v) => v === true)).toBe(true);
+  });
+
+  it('peça inteira marcada (ou nova por idade) mantém TODAS as cores', () => {
+    const d = decidirNovidadeDaPeca(
+      { publicadoEm: diasAtras(300), novidadeEm: diasAtras(10), novidadeCores: marcadas }, CORES, AGORA, 60,
+    );
+    expect(d.soAlgumasCores).toBe(false);
+    expect([...d.cores.values()].every((v) => v === true)).toBe(true);
+    // O carimbo da cor é mais recente: é ele que ordena e dá a validade.
+    expect(d.entrouEm).toBe(AGORA - 1 * DIA);
+  });
+
+  it('carimbo de cor vence com a mesma janela da peça', () => {
+    const d = decidirNovidadeDaPeca(
+      { publicadoEm: diasAtras(300), novidadeCores: { VERMELHO: { em: diasAtras(61).toISOString() } } },
+      CORES, AGORA, 60,
+    );
+    expect(d.lancamento).toBe(false);
+    expect(d.cores.get('VERMELHO')).toBe(false);
+  });
+
+  it('cor marcada que saiu da vitrine (esgotou) não segura a peça em Novidades', () => {
+    const d = decidirNovidadeDaPeca(
+      { publicadoEm: diasAtras(300), novidadeCores: marcadas }, ['MARINHO', 'PRETO'], AGORA, 60,
+    );
+    expect(d.lancamento).toBe(false);
+    expect(d.novidadeCorEm).toBeNull();
+  });
+
+  it('todas as cores visíveis marcadas não é recorte', () => {
+    const d = decidirNovidadeDaPeca(
+      { publicadoEm: diasAtras(300), novidadeCores: marcadas }, ['OFF WHITE', 'VERMELHO'], AGORA, 60,
+    );
+    expect(d.lancamento).toBe(true);
+    expect(d.soAlgumasCores).toBe(false);
+  });
+
+  it('a cor marcada hoje leva a peça pro topo da ordem', () => {
+    const marcada = { publicadoEm: diasAtras(300), novidadeCorEm: new Date(AGORA) };
+    const ontem = { publicadoEm: diasAtras(1) };
+    expect(chaveOrdemNovidade(marcada)).toBeGreaterThan(chaveOrdemNovidade(ontem));
+  });
+});
+
+describe('fichaNovidadeCores', () => {
+  it('diz cor a cor se a marcação vale e até quando', () => {
+    const f = fichaNovidadeCores(
+      {
+        VERMELHO: { em: diasAtras(1).toISOString(), por: 'dono' },
+        PRETO: { em: diasAtras(90).toISOString(), por: 'dono' },
+      },
+      AGORA, 60,
+    );
+    expect(f.map((c) => [c.cor, c.viva])).toEqual([['PRETO', false], ['VERMELHO', true]]);
+    expect(f[1].ate).toBe(new Date(AGORA + 59 * DIA).toISOString());
+    expect(f[0].ate).toBeNull();
+  });
+});
+
+describe('recortarCoresDaNovidade — o que a página de Novidades recebe', () => {
+  const cor = (nome: string, lancamento: boolean, grade: Record<string, number>) => ({
+    nome,
+    lancamento,
+    estoque: Object.values(grade).reduce((s, n) => s + n, 0),
+    tamanhos: Object.entries(grade).map(([label, estoque]) => ({ label, estoque })),
+  });
+  const peca = {
+    ref: '700746',
+    cores: [
+      cor('MARINHO', false, { '46': 3, '48': 2, '50': 4 }),
+      cor('OFF WHITE', true, { '46': 2, '48': 1 }),
+      cor('PRETO', false, { '46': 5, '52': 6 }),
+      cor('VERMELHO', true, { '48': 2, '50': 0 }),
+    ],
+    tamanhos: [
+      { label: '46', estoque: 10, disponivel: true },
+      { label: '48', estoque: 5, disponivel: true },
+      { label: '50', estoque: 4, disponivel: true },
+      { label: '52', estoque: 6, disponivel: true },
+    ],
+    estoqueTotal: 25,
+  };
+
+  it('fica só com as cores marcadas, e grade e total acompanham', () => {
+    const r = recortarCoresDaNovidade(peca) as typeof peca & { coresRecortadas?: boolean };
+    expect(r.cores.map((c) => c.nome)).toEqual(['OFF WHITE', 'VERMELHO']);
+    expect(r.coresRecortadas).toBe(true);
+    expect(r.estoqueTotal).toBe(5);
+    // O 52 só existe no preto, e o 50 do vermelho está zerado.
+    expect(r.tamanhos).toEqual([
+      { label: '46', estoque: 2, disponivel: true },
+      { label: '48', estoque: 3, disponivel: true },
+      { label: '50', estoque: 0, disponivel: false },
+    ]);
+  });
+
+  it('não mexe no objeto do cache', () => {
+    recortarCoresDaNovidade(peca);
+    expect(peca.cores).toHaveLength(4);
+    expect(peca.estoqueTotal).toBe(25);
+  });
+
+  it('peça com todas as cores dentro (ou sem cor) volta a MESMA referência', () => {
+    const inteira = { ...peca, cores: peca.cores.map((c) => ({ ...c, lancamento: true })) };
+    expect(recortarCoresDaNovidade(inteira)).toBe(inteira);
+    const semCor = { ref: 'X', cores: [] };
+    expect(recortarCoresDaNovidade(semCor)).toBe(semCor);
+    // Resposta antiga, sem o campo por cor: nada é cortado.
+    const antiga = { ref: 'Y', cores: [{ estoque: 3 }, { estoque: 2 }] };
+    expect(recortarCoresDaNovidade(antiga)).toBe(antiga);
+  });
+
+  it('cor sem grade no payload (bloco leve da home) mantém a grade da peça', () => {
+    const leve = {
+      ...peca,
+      cores: peca.cores.map((c) => ({ nome: c.nome, lancamento: c.lancamento, estoque: c.estoque })),
+    };
+    const r = recortarCoresDaNovidade(leve);
+    expect(r.cores).toHaveLength(2);
+    expect(r.tamanhos).toBe(peca.tamanhos);
   });
 });

@@ -4,7 +4,13 @@ import { refBaseOf } from '../common/ref-base';
 import { avisarVitrine } from '../common/avisar-vitrine';
 import { limparNomeVitrine, nomeDaDescricaoErp } from './nome-vitrine';
 import { classificarPorNome } from './classificacao-por-nome';
-import { chaveOrdemNovidade, decidirNovidade } from '../common/novidade-do-site';
+import {
+  chaveDaCor,
+  chaveOrdemNovidade,
+  decidirNovidade,
+  decidirNovidadeDaPeca,
+  recortarCoresDaNovidade,
+} from '../common/novidade-do-site';
 import type { RegraCampanha } from '../common/promo-por-termo';
 import { PromoCampanhaService } from '../promo-config/promo-campanha.service';
 import { EventLoopService } from '../health/event-loop.service';
@@ -1235,6 +1241,36 @@ export class LojaCatalogService {
       coresOcultas.some((c) => c.motivo === 'nao_publicar');
 
     /**
+     * NOVIDADE POR COR (dono, 12/12/2026) — "chegou reposição no off white e
+     * vermelho; quero subir só essas cores, não o produto inteiro".
+     *
+     * A decisão de cima (`novidade`) é a da PEÇA INTEIRA (idade ou marcação
+     * de todas as cores). Aqui entra o carimbo por cor (`novidadeCores`): cada
+     * cor VISÍVEL sai com o próprio `lancamento`, e a peça está em Novidades
+     * quando pelo menos uma cor visível está. A listagem de novidades recorta
+     * as cores que ficaram de fora (`recortarCoresDaNovidade`, em `listar`).
+     */
+    const novidadePeca = coresDetalhadas.length > 0
+      ? decidirNovidadeDaPeca(
+          {
+            publicadoEm: site?.publicadoEm,
+            novidadeEm: site?.novidadeEm,
+            novidadeCores: site?.novidadeCores,
+          },
+          coresVisiveis.map((c) => c.nome),
+        )
+      : null;
+    const coresDaVitrine = novidadePeca
+      ? coresVisiveis.map((c) => ({
+          ...c,
+          /** Esta COR está em Novidades agora (badge "novo" do card da cor). */
+          lancamento: novidadePeca.cores.get(chaveDaCor(c.nome)) ?? novidade.lancamento,
+        }))
+      : coresVisiveis;
+    const lancamentoDaPeca = novidadePeca ? novidadePeca.lancamento : novidade.lancamento;
+    const motivoDaNovidade = novidadePeca ? novidadePeca.motivo : novidade.motivo;
+
+    /**
      * Com cor escondida, TOTAL e GRADE exibidos têm que ser o que dá pra
      * COMPRAR — "91 no 46" contando cor invisível é a mentira da VOGUE ao
      * contrário. Peça SEM cor cadastrada (linhas do ERP sem cor) não tem
@@ -1427,7 +1463,7 @@ export class LojaCatalogService {
       precoPix: preco > 0 ? Number((preco * 0.95).toFixed(2)) : null,
       parcelamento: preco > 0 ? { vezes: 12, valor: Number((preco / 12).toFixed(2)) } : null,
 
-      cores: coresVisiveis,
+      cores: coresDaVitrine,
       /** Cores escondidas (ficha ou estoque mínimo) — a tela de cores lista. */
       coresOcultas,
       /**
@@ -1542,11 +1578,18 @@ export class LojaCatalogService {
        * Desde 27/11 há a SEGUNDA porta, a marcação na mão (`novidadeEm`), pra
        * peça nova com cadastro antigo — com a MESMA janela. Ver `novidade`.
        */
-      lancamento: novidade.lancamento,
+      lancamento: lancamentoDaPeca,
       /** 'manual' | 'idade' | null — por que está (ou não) em Novidades. */
-      novidadeMotivo: novidade.motivo,
+      novidadeMotivo: motivoDaNovidade,
       /** Quando a retaguarda marcou "chegou hoje"; null = nunca, ou tirada. */
       novidadeEm: site?.novidadeEm ?? null,
+      /**
+       * NOVIDADE POR COR (12/12): `true` = a peça está em Novidades só com
+       * ALGUMAS cores (cada cor carrega o próprio `lancamento`); o carimbo
+       * mais recente das cores entra na ordem da página.
+       */
+      novidadeSoAlgumasCores: !!novidadePeca?.soAlgumasCores,
+      novidadeCorEm: novidadePeca?.novidadeCorEm ? new Date(novidadePeca.novidadeCorEm) : null,
       /**
        * PROMOÇÃO = TEM DESCONTO DE VERDADE (dono, 15/08). É este campo que
        * monta o Outlet (`?promocao=1`).
@@ -2517,7 +2560,15 @@ export class LojaCatalogService {
       });
     }
     if (params.soPromocao) pecas = pecas.filter((p) => p.promocao);
-    if (params.soNovidade) pecas = pecas.filter((p) => p.lancamento);
+    /**
+     * NOVIDADES recorta as CORES (12/12/2026): a peça que entrou só pelo
+     * off white e o vermelho sai daqui sem o preto e o marinho — a vitrine é
+     * um card por cor, e sem o recorte os quatro cards iam pra página. Os
+     * filtros de cor e tamanho logo abaixo já enxergam a peça recortada.
+     */
+    if (params.soNovidade) {
+      pecas = pecas.filter((p) => p.lancamento).map((p) => recortarCoresDaNovidade(p));
+    }
 
     // 3) Filtros (em memória: o universo é o publicado, não o catálogo todo)
     const norm = (v: any) => String(v ?? '').trim().toUpperCase();
@@ -2656,6 +2707,41 @@ export class LojaCatalogService {
       totalPages: Math.ceil(total / perPage),
       fonte: 'erp',
     };
+  }
+
+  /**
+   * AS CORES DE UMA FAMÍLIA, com o estoque de cada uma — o que a ficha da
+   * retaguarda oferece pra marcar em Novidades cor a cor (12/12/2026).
+   *
+   * Lê o espelho direto (uma consulta), sem passar pelo catálogo montado: a
+   * ficha abre na hora mesmo com o cache frio. Entram as REFs da família e as
+   * irmãs de mesma REF-BASE sem cadastro próprio (a cor delas vira bolinha
+   * desta peça — ver `montarCatalogo`); `foraDaFamilia` tira a vizinha que só
+   * PARECE irmã (cadastrada em outro grupo). Erro de banco SOBE.
+   */
+  async coresDaFamilia(
+    refs: string[],
+    foraDaFamilia: string[] = [],
+  ): Promise<Array<{ cor: string; estoque: number }>> {
+    const alvo = [...new Set(refs.map((r) => String(r || '').trim().toUpperCase()).filter(Boolean))];
+    if (!alvo.length) return [];
+    const bases = [...new Set(alvo.map((r) => refBaseOf(r)))];
+    const fora = new Set(foraDaFamilia.map((r) => String(r || '').trim().toUpperCase()));
+    const linhas: LinhaErp[] = await this.prisma.$queryRawUnsafe(
+      `${this.SQL_VARIACOES}
+         AND (UPPER(TRIM(p.ref)) = ANY($1) OR ${LojaCatalogService.SQL_REF_BASE} = ANY($2))`,
+      alvo, bases,
+    );
+    const porCor = new Map<string, number>();
+    for (const l of linhas) {
+      if (fora.has(String(l.ref || '').trim().toUpperCase())) continue;
+      const k = chaveDaCor(l.cor);
+      if (!k) continue;
+      porCor.set(k, (porCor.get(k) || 0) + Math.max(0, Number(l.estoque) || 0));
+    }
+    return [...porCor.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0], 'pt-BR'))
+      .map(([cor, estoque]) => ({ cor, estoque }));
   }
 
   /**

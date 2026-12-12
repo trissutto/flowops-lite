@@ -1,9 +1,19 @@
+import { Prisma } from '@prisma/client';
 import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { avisarVitrine } from '../common/avisar-vitrine';
 import { LojaCatalogService } from './loja-catalog.service';
 import { refBaseOf } from '../common/ref-base';
-import { fichaNovidade, instante, janelaNovidadeDias } from '../common/novidade-do-site';
+import {
+  type CarimboDaCor,
+  chaveDaCor,
+  fichaNovidade,
+  fichaNovidadeCores,
+  gravarNovidadeCores,
+  instante,
+  janelaNovidadeDias,
+  lerNovidadeCores,
+} from '../common/novidade-do-site';
 
 /**
  * CLASSIFICAÇÃO EM LOTE — pôr 773 peças na árvore do site sem enlouquecer.
@@ -360,8 +370,18 @@ export class ClassificacaoService {
    * critério próprio aqui divergiria da vitrine no primeiro ajuste.
    */
   private async refsDaFamilia(refBusca: string): Promise<string[]> {
+    return (await this.familiaDe(refBusca)).refs;
+  }
+
+  /**
+   * A família E as vizinhas que só PARECEM irmãs (`fora`): mesma REF-BASE,
+   * mas cadastradas em outro grupo. Quem lista as CORES da família
+   * (`LojaCatalogService.coresDaFamilia`) precisa das duas — a busca por base
+   * traria a cor da vizinha junto.
+   */
+  private async familiaDe(refBusca: string): Promise<{ refs: string[]; fora: string[] }> {
     const exata = String(refBusca || '').trim().toUpperCase();
-    if (!exata) return [];
+    if (!exata) return { refs: [], fora: [] };
     const base = refBaseOf(exata);
     const candidatas: any[] = await (this.prisma as any).siteProduto.findMany({
       where: { OR: [{ ref: exata }, { ref: { startsWith: base } }, { grupoRef: base }] },
@@ -376,7 +396,10 @@ export class ClassificacaoService {
     };
     const daExata = candidatas.find((l) => String(l.ref).toUpperCase() === exata);
     const alvo = daExata ? chave(daExata) : base;
-    return [...new Set(candidatas.filter((l) => chave(l) === alvo).map((l) => String(l.ref)))];
+    return {
+      refs: [...new Set(candidatas.filter((l) => chave(l) === alvo).map((l) => String(l.ref)))],
+      fora: [...new Set(candidatas.filter((l) => chave(l) !== alvo).map((l) => String(l.ref)))],
+    };
   }
 
   /**
@@ -394,8 +417,9 @@ export class ClassificacaoService {
    * abrir sem marcas e apagar tudo no primeiro Salvar.
    */
   async categoriasDaPeca(refBusca: string) {
-    const refs = await this.refsDaFamilia(refBusca);
+    const { refs, fora } = await this.familiaDe(refBusca);
     if (!refs.length) return { ok: false, erro: 'Peça sem cadastro no site' };
+    const coresDisponiveis = await this.catalogo.coresDaFamilia(refs, fora);
 
     const linhas: any[] = await (this.prisma as any).siteProduto.findMany({
       where: { ref: { in: refs } },
@@ -403,7 +427,7 @@ export class ClassificacaoService {
         ref: true, nome: true, publicado: true,
         categoria: true, subcategoria: true,
         categoriasExtras: true, subcategoriasExtras: true,
-        publicadoEm: true, novidadeEm: true, novidadePor: true,
+        publicadoEm: true, novidadeEm: true, novidadePor: true, novidadeCores: true,
       },
     });
     const exata = String(refBusca || '').trim().toUpperCase();
@@ -436,12 +460,53 @@ export class ClassificacaoService {
        * família pelo carimbo MAIS RECENTE de cada porta: o card do site sai de
        * uma das irmãs, e a mais generosa é a que descreve o que a cliente vê.
        */
-      novidade: this.fichaNovidadeDaFamilia(linhas),
+      novidade: this.fichaNovidadeDaFamilia(linhas, coresDisponiveis),
     };
   }
 
-  /** A ficha de Novidades de uma família — ver `common/novidade-do-site.ts`. */
+  /** Os carimbos POR COR da família — o mais recente de cada cor entre as irmãs. */
+  private carimbosDaFamilia(linhas: Array<{ novidadeCores?: unknown }>): Map<string, CarimboDaCor> {
+    const out = new Map<string, CarimboDaCor>();
+    for (const l of linhas) {
+      for (const [cor, c] of lerNovidadeCores(l.novidadeCores)) {
+        const atual = out.get(cor);
+        if (!atual || c.em > atual.em) out.set(cor, c);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A ficha de Novidades de uma família — ver `common/novidade-do-site.ts`.
+   *
+   * Desde 12/12/2026 a marcação tem DOIS níveis: a peça inteira (`manual`,
+   * todas as cores) ou cor a cor (`cores`, com o carimbo de cada uma). `modo`
+   * diz qual está valendo; `coresDisponiveis` é o que a tela oferece pra
+   * marcar (as cores da família no cadastro, com o estoque da rede).
+   */
   private fichaNovidadeDaFamilia(
+    linhas: Array<{
+      publicadoEm?: unknown; novidadeEm?: unknown; novidadePor?: unknown; novidadeCores?: unknown;
+    }>,
+    coresDisponiveis: Array<{ cor: string; estoque: number }>,
+  ) {
+    const base = this.fichaNovidadeDaPecaInteira(linhas);
+    const cores = fichaNovidadeCores(gravarNovidadeCores(this.carimbosDaFamilia(linhas)));
+    const vivas = cores.filter((c) => c.viva);
+    const ateDasCores = vivas.map((c) => c.ate).filter(Boolean).sort().slice(-1)[0] ?? null;
+    return {
+      ...base,
+      noAr: base.noAr || vivas.length > 0,
+      motivo: base.motivo ?? (vivas.length ? ('manual' as const) : null),
+      ate: base.ate ?? ateDasCores,
+      /** 'todas' = a peça inteira marcada; 'cores' = só as cores de `cores`; null = sem marcação viva. */
+      modo: base.manual ? ('todas' as const) : vivas.length ? ('cores' as const) : null,
+      cores,
+      coresDisponiveis,
+    };
+  }
+
+  private fichaNovidadeDaPecaInteira(
     linhas: Array<{ publicadoEm?: unknown; novidadeEm?: unknown; novidadePor?: unknown }>,
   ) {
     let publicadoEm: number | null = null;
@@ -491,10 +556,18 @@ export class ClassificacaoService {
     novidade?: boolean;
     /** Com `novidade: true`: re-carimba a data mesmo se a marcação ainda vale. */
     renovarNovidade?: boolean;
+    /**
+     * NOVIDADE POR COR (dono, 12/12/2026): com `novidade: true`, a lista das
+     * cores que sobem ("chegou reposição no off white e vermelho"). Ausente =
+     * a peça inteira, como desde 27/11. Lista vazia é recusa — "novidade sem
+     * cor nenhuma" não é pedido que a tela saiba fazer.
+     */
+    novidadeCores?: string[];
     quem: string;
   }) {
-    const refs = await this.refsDaFamilia(input.ref);
+    const { refs, fora } = await this.familiaDe(input.ref);
     if (!refs.length) return { ok: false, erro: 'Peça sem cadastro no site' };
+    const coresDisponiveis = await this.catalogo.coresDaFamilia(refs, fora);
 
     const arvore: any[] = await (this.prisma as any).siteCategoria.findMany({
       select: { slug: true, paiSlug: true },
@@ -539,9 +612,10 @@ export class ClassificacaoService {
       categoria: string | null;
       categoriasExtras: unknown;
       novidadeEm: Date | null;
+      novidadeCores: unknown;
     }> = await (this.prisma as any).siteProduto.findMany({
       where: { ref: { in: refs } },
-      select: { categoria: true, categoriasExtras: true, novidadeEm: true },
+      select: { categoria: true, categoriasExtras: true, novidadeEm: true, novidadeCores: true },
     });
 
     /**
@@ -553,9 +627,22 @@ export class ClassificacaoService {
      * diferentes vira a mais recente, pra família andar junta. `true` sem
      * marcação (ou vencida), ou com `renovarNovidade`, carimba AGORA.
      * `false` apaga — e a peça volta a depender só da idade.
+     *
+     * POR COR (12/12/2026): com `novidadeCores`, o carimbo vai pra cada cor
+     * pedida e a marcação da peça inteira é APAGADA — se ela ficasse, todas as
+     * cores continuariam na página e a escolha não mudaria nada. A regra da
+     * data é a mesma, cor a cor: a que já estava marcada e viva mantém a data,
+     * a nova (ou vencida, ou com `renovarNovidade`) carimba AGORA, e a que
+     * saiu da lista perde o carimbo. Voltar pra "todas as cores" apaga os
+     * carimbos por cor — os dois níveis nunca ficam vivos juntos.
      */
-    const dataNovidade: { novidadeEm?: Date | null; novidadePor?: string | null } = {};
+    const dataNovidade: {
+      novidadeEm?: Date | null;
+      novidadePor?: string | null;
+      novidadeCores?: unknown;
+    } = {};
     let novidadeMudou = false;
+    let coresGravadas: string[] | null = null;
     if (input.novidade !== undefined) {
       const agora = Date.now();
       const janela = janelaNovidadeDias() * 24 * 60 * 60 * 1000;
@@ -564,18 +651,61 @@ export class ClassificacaoService {
         const t = instante(l.novidadeEm);
         if (t != null && agora - t <= janela && (viva == null || t > viva)) viva = t;
       }
+      const carimbosAntes = this.carimbosDaFamilia(linhasAntes);
+      const temCarimboDeCor = linhasAntes.some((l) => l.novidadeCores != null);
+      const pedidas = Array.isArray(input.novidadeCores)
+        ? [...new Set(input.novidadeCores.map((c) => chaveDaCor(c)).filter(Boolean))]
+        : null;
+
       if (!input.novidade) {
         if (viva != null || linhasAntes.some((l) => l.novidadeEm != null)) {
           dataNovidade.novidadeEm = null;
           dataNovidade.novidadePor = null;
           novidadeMudou = true;
         }
-      } else if (viva == null || input.renovarNovidade) {
-        dataNovidade.novidadeEm = new Date(agora);
-        dataNovidade.novidadePor = input.quem;
+        if (temCarimboDeCor) {
+          dataNovidade.novidadeCores = Prisma.DbNull;
+          novidadeMudou = true;
+        }
+      } else if (pedidas) {
+        // Nada foi gravado ainda: recusar aqui não deixa a peça pela metade.
+        if (!pedidas.length) {
+          return {
+            ok: false,
+            erro: 'Escolha pelo menos uma cor pra subir em Novidades — ou volte pra "Todas as cores".',
+          };
+        }
+        const conhecidas = new Set([...coresDisponiveis.map((c) => c.cor), ...carimbosAntes.keys()]);
+        const estranhas = pedidas.filter((c) => !conhecidas.has(c));
+        if (estranhas.length) {
+          return {
+            ok: false,
+            erro: `Esta peça não tem a cor ${estranhas.join(', ')} no cadastro. Recarregue a ficha e marque de novo.`,
+          };
+        }
+        const novo = new Map<string, CarimboDaCor>();
+        for (const cor of pedidas) {
+          const antes = carimbosAntes.get(cor);
+          const aindaVale = antes != null && agora - antes.em <= janela;
+          novo.set(cor, aindaVale && !input.renovarNovidade ? antes : { em: agora, por: input.quem });
+        }
+        dataNovidade.novidadeCores = gravarNovidadeCores(novo);
+        dataNovidade.novidadeEm = null;
+        dataNovidade.novidadePor = null;
+        coresGravadas = [...novo.keys()];
         novidadeMudou = true;
-      } else if (linhasAntes.some((l) => instante(l.novidadeEm) !== viva)) {
-        dataNovidade.novidadeEm = new Date(viva);
+      } else {
+        if (viva == null || input.renovarNovidade) {
+          dataNovidade.novidadeEm = new Date(agora);
+          dataNovidade.novidadePor = input.quem;
+          novidadeMudou = true;
+        } else if (linhasAntes.some((l) => instante(l.novidadeEm) !== viva)) {
+          dataNovidade.novidadeEm = new Date(viva);
+        }
+        if (temCarimboDeCor) {
+          dataNovidade.novidadeCores = Prisma.DbNull;
+          novidadeMudou = true;
+        }
       }
     }
 
@@ -596,7 +726,9 @@ export class ClassificacaoService {
         `[${categorias.join(', ') || '-'}] / [${subcategorias.join(', ') || '-'}] ` +
         `principal=${categoria ?? '-'}` +
         (novidadeMudou
-          ? ` novidade=${dataNovidade.novidadeEm ? dataNovidade.novidadeEm.toISOString() : 'tirada'}`
+          ? coresGravadas
+            ? ` novidade=só as cores [${coresGravadas.join(', ')}]`
+            : ` novidade=${dataNovidade.novidadeEm ? dataNovidade.novidadeEm.toISOString() : 'tirada'}`
           : '') +
         ` por ${input.quem}`,
     );
@@ -623,7 +755,7 @@ export class ClassificacaoService {
 
     const depois: any[] = await (this.prisma as any).siteProduto.findMany({
       where: { ref: { in: refs } },
-      select: { publicadoEm: true, novidadeEm: true, novidadePor: true },
+      select: { publicadoEm: true, novidadeEm: true, novidadePor: true, novidadeCores: true },
     });
 
     return {
@@ -635,7 +767,7 @@ export class ClassificacaoService {
       principal: categoria,
       // Relido do banco — a tela redesenha o checkbox e o "sai sozinha em"
       // com o que FOI gravado, não com o que ela achou que mandou.
-      novidade: this.fichaNovidadeDaFamilia(depois),
+      novidade: this.fichaNovidadeDaFamilia(depois, coresDisponiveis),
     };
   }
 

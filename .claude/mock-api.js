@@ -31,6 +31,9 @@ const EDITOR_ROWS = [['5397334', 'G'], ['5397341', 'GG'], ['7891186984207', 'M']
 
 const norm = (s) => String(s || '').toUpperCase().replace(/[\s-]/g, '');
 
+// Vitrines da ficha — estado da marcação de Novidades (peça inteira × por cor).
+const VITRINE_MOCK = { categorias: ['blusas'], subcategorias: ['manga-curta'], novidadeEm: null, cores: {} };
+
 // ── Pedido de compra — código de barras próprio (15/10/2026) ────────────────
 // Pedido #123 da LUPO com duas REFs pendentes: 7031 AZUL (cueca, usa o código
 // de barras do FORNECEDOR → o leitor pede ao receber) e 7032 PRETO (etiqueta
@@ -352,6 +355,71 @@ const server = http.createServer((req, res) => {
       { code: '11', name: 'ITANHAEM', active: true },
       { code: '13', name: 'SITE', active: true },
     ]);
+  }
+  // ── Vitrines da ficha (/retaguarda/produto-master) — NOVIDADE POR COR (12/12/2026).
+  // Repete a régua do backend: peça inteira OU cores escolhidas, nunca os dois;
+  // cor já marcada mantém a data, lista vazia é recusa.
+  if (url.pathname === '/api/loja-catalog/classificacao/arvore') {
+    return json({
+      categorias: [{ slug: 'blusas', nome: 'Blusas', ativo: true }, { slug: 'vestidos', nome: 'Vestidos', ativo: true }],
+      subcategorias: [{ slug: 'manga-curta', nome: 'Manga curta', pai: 'blusas', ativo: true }],
+    });
+  }
+  if (/^\/api\/loja-catalog\/classificacao\/peca\/[^/]+$/.test(url.pathname)) {
+    const DIA = 86400000;
+    const ficha = () => {
+      const agora = Date.now();
+      const cores = Object.entries(VITRINE_MOCK.cores).map(([cor, c]) => ({
+        cor, viva: true, em: new Date(c.em).toISOString(), por: c.por, ate: new Date(c.em + 60 * DIA).toISOString(),
+      }));
+      const manual = VITRINE_MOCK.novidadeEm != null;
+      const ate = manual
+        ? new Date(VITRINE_MOCK.novidadeEm + 60 * DIA).toISOString()
+        : cores.map((c) => c.ate).sort().slice(-1)[0] ?? null;
+      return {
+        ok: true, ref: '700746', nome: 'BLUSA FEMININA MANGA CURTA', publicado: true, refs: ['700746'],
+        categorias: VITRINE_MOCK.categorias, subcategorias: VITRINE_MOCK.subcategorias, principal: 'blusas',
+        novidade: {
+          noAr: manual || cores.length > 0, motivo: manual || cores.length ? 'manual' : null,
+          manual, manualEm: manual ? new Date(VITRINE_MOCK.novidadeEm).toISOString() : null,
+          manualPor: manual ? 'matriz@mock' : null, manualVencidaEm: null, porIdade: false,
+          publicadoEm: new Date(agora - 300 * DIA).toISOString(), ate, janelaDias: 60,
+          modo: manual ? 'todas' : cores.length ? 'cores' : null,
+          cores,
+          coresDisponiveis: [
+            { cor: 'MARINHO', estoque: 14 }, { cor: 'OFF WHITE', estoque: 22 },
+            { cor: 'PRETO', estoque: 31 }, { cor: 'VERDE', estoque: 0 }, { cor: 'VERMELHO', estoque: 18 },
+          ],
+        },
+      };
+    };
+    if (req.method === 'GET') return json(ficha());
+    if (req.method === 'POST') {
+      return corpoJson(req).then((bruto) => {
+        const b = JSON.parse(bruto || '{}');
+        console.log('[mock] POST vitrines', bruto);
+        if (b.novidade === true && Array.isArray(b.novidadeCores) && !b.novidadeCores.length) {
+          return json({ ok: false, erro: 'Escolha pelo menos uma cor pra subir em Novidades — ou volte pra "Todas as cores".' });
+        }
+        VITRINE_MOCK.categorias = b.categorias ?? [];
+        VITRINE_MOCK.subcategorias = b.subcategorias ?? [];
+        if (b.novidade === false) {
+          VITRINE_MOCK.novidadeEm = null;
+          VITRINE_MOCK.cores = {};
+        } else if (b.novidade === true && Array.isArray(b.novidadeCores)) {
+          const novo = {};
+          for (const c of b.novidadeCores) {
+            novo[c] = VITRINE_MOCK.cores[c] && !b.renovarNovidade ? VITRINE_MOCK.cores[c] : { em: Date.now(), por: 'matriz@mock' };
+          }
+          VITRINE_MOCK.cores = novo;
+          VITRINE_MOCK.novidadeEm = null;
+        } else if (b.novidade === true) {
+          if (VITRINE_MOCK.novidadeEm == null || b.renovarNovidade) VITRINE_MOCK.novidadeEm = Date.now();
+          VITRINE_MOCK.cores = {};
+        }
+        return json(ficha());
+      });
+    }
   }
   // Editor de produtos (/retaguarda/editor-produtos): busca + trocar codigo.
   // Codigo novo "5397310" = colisao (ja existe).

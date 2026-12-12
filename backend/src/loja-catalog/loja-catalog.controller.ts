@@ -540,6 +540,12 @@ export class LojaCatalogAdminController {
       novidade?: boolean;
       /** Com `novidade: true`: re-carimba a data mesmo se a marcação ainda vale. */
       renovarNovidade?: boolean;
+      /**
+       * NOVIDADE POR COR (12/12): as cores que sobem. Ausente (ou `null`) = a
+       * peça inteira. Só lista de texto entra — outro formato é ignorado e a
+       * marcação segue valendo pra peça inteira, como a tela antiga manda.
+       */
+      novidadeCores?: string[] | null;
     },
   ) {
     this.requireAdmin(req);
@@ -550,6 +556,9 @@ export class LojaCatalogAdminController {
       subcategorias: Array.isArray(body?.subcategorias) ? body.subcategorias : [],
       novidade: typeof body?.novidade === 'boolean' ? body.novidade : undefined,
       renovarNovidade: body?.renovarNovidade === true,
+      novidadeCores: Array.isArray(body?.novidadeCores)
+        ? body.novidadeCores.filter((c): c is string => typeof c === 'string')
+        : undefined,
       quem,
     });
   }

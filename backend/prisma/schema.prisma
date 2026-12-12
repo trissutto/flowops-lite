@@ -7671,6 +7671,13 @@ model SiteProduto {
   /// Régua única em `common/novidade-do-site.ts`.
   novidadeEm  DateTime? @map("novidade_em")
   novidadePor String?   @map("novidade_por") @db.VarChar(80)
+  /// NOVIDADE POR COR (dono, 12/12/2026): "chegou reposição no off white e
+  /// vermelho — quero subir só essas cores, não o produto inteiro". Carimbo
+  /// "chegou hoje" POR COR: `{ "OFF WHITE": { "em": "<ISO>", "por": "<quem>" } }`,
+  /// com a MESMA janela de `novidadeEm`. Nulo = nenhuma cor marcada. Gravado
+  /// igual na família inteira; quem lê é `decidirNovidadeDaPeca`
+  /// (`common/novidade-do-site.ts`). `novidadeEm` continua sendo "todas as cores".
+  novidadeCores Json?   @map("novidade_cores")
 
   /// TOMADA DE POSSE: 'woocommerce' = ainda espelha o site antigo; 'flow' =
   /// alguém editou aqui e o Flow virou dono — o importador PULA essa peça
