@@ -1,4 +1,6 @@
-import { veredictoDaGrade, maxTamanhosZerados } from './grade-furada';
+import {
+  veredictoDaGrade, maxTamanhosZerados, coresLiberadas, gradeLiberada,
+} from './grade-furada';
 
 const t = (label: string, estoque: number) => ({ label, estoque });
 const grade = (...est: number[]) =>
@@ -64,5 +66,41 @@ describe('grade furada — mais de 2 numerações zeradas tira a cor do site', (
   it('sem grade nenhuma não decide nada', () => {
     expect(veredictoDaGrade([]).furada).toBe(false);
     expect(veredictoDaGrade(undefined).furada).toBe(false);
+  });
+});
+
+describe('exceção por cor — SITE_GRADE_FURADA_LIBERADAS', () => {
+  afterEach(() => {
+    delete process.env.SITE_GRADE_FURADA_LIBERADAS;
+  });
+
+  it('sem a env ninguém é exceção', () => {
+    expect(coresLiberadas().size).toBe(0);
+    expect(gradeLiberada(['207372'], 'PRETO')).toBe(false);
+  });
+
+  it('casa REF e cor sem ligar pra caixa, espaço sobrando nem separador', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = ' 207372:preto ; bmm-100 : Verde  Militar,';
+    expect(gradeLiberada(['207372'], 'PRETO')).toBe(true);
+    expect(gradeLiberada(['BMM-100'], 'VERDE MILITAR')).toBe(true);
+    expect(coresLiberadas().size).toBe(2);
+  });
+
+  it('é POR COR: a mesma REF em outra cor, ou a mesma cor em outra REF, não passa', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '207372:PRETO';
+    expect(gradeLiberada(['207372'], 'VINHO')).toBe(false);
+    expect(gradeLiberada(['207373'], 'PRETO')).toBe(false);
+  });
+
+  it('vale por qualquer REF da família — a dona da cor ou a que está na tela', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '207372:PRETO';
+    expect(gradeLiberada(['207372-B', '207372'], 'PRETO')).toBe(true);
+    expect(gradeLiberada([null, undefined, ''], 'PRETO')).toBe(false);
+  });
+
+  it('pedaço sem REF ou sem cor é ignorado — nunca vira "libera tudo"', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = 'PRETO, :PRETO, 207372:, *';
+    expect(coresLiberadas().size).toBe(0);
+    expect(gradeLiberada(['207372'], 'PRETO')).toBe(false);
   });
 });

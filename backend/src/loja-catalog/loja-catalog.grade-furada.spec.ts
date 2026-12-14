@@ -105,3 +105,59 @@ describe('grade furada — mais de 2 numerações zeradas tira a cor da vitrine'
     expect(p.disponivel).toBe(true);
   });
 });
+
+describe('grade furada — exceção por cor (dono, 13/12/2026)', () => {
+  afterEach(() => {
+    delete process.env.SITE_GRADE_FURADA_LIBERADAS;
+  });
+
+  it('a cor liberada fica no ar mesmo com 3 buracos, e só ela', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '206922:PRETO';
+    const p = montar(
+      [...cor('PRETO', TRES_BURACOS), ...cor('VINHO', TRES_BURACOS)],
+      [foto('PRETO'), foto('VINHO')],
+    );
+    expect(p.cores.map((c: any) => c.nome)).toEqual(['PRETO']);
+    expect(p.coresOcultas).toEqual([
+      expect.objectContaining({ nome: 'VINHO', motivo: 'grade_furada' }),
+    ]);
+    expect(p.disponivel).toBe(true);
+    expect(p.estoqueTotal).toBe(77);
+  });
+
+  it('os números zerados da cor liberada saem como indisponíveis, não somem', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '206922:PRETO';
+    const p = montar(cor('PRETO', TRES_BURACOS), [foto('PRETO')]);
+    const preto = p.cores[0];
+    expect(preto.tamanhos.map((t: any) => `${t.label}:${t.disponivel}`)).toEqual([
+      '46:false', '48:false', '50:false', '52:true', '54:true', '56:true', '58:true', '60:true',
+    ]);
+  });
+
+  it('liberar NÃO passa por cima do piso de 10 peças', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '206922:PRETO';
+    const p = montar(cor('PRETO', [0, 0, 0, 2, 2, 2, 2, 1]), [foto('PRETO')]);
+    expect(p.cores).toEqual([]);
+    expect(p.coresOcultas).toEqual([
+      expect.objectContaining({ nome: 'PRETO', motivo: 'estoque_baixo' }),
+    ]);
+  });
+
+  it('liberar NÃO passa por cima do "fora do site" da ficha', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '206922:PRETO';
+    const ficha = { marca: 'MARRIE', cores: [{ cor: 'PRETO', statusPublicacao: 'nao_publicar' }] };
+    const p = svc.montarPeca(
+      '206922', cor('PRETO', TRES_BURACOS), null, null, [foto('PRETO')], ficha, 0, [ficha], null,
+    );
+    expect(p.cores).toEqual([]);
+    expect(p.coresOcultas).toEqual([
+      expect.objectContaining({ nome: 'PRETO', motivo: 'nao_publicar' }),
+    ]);
+  });
+
+  it('outra REF com a mesma cor não pega carona', () => {
+    process.env.SITE_GRADE_FURADA_LIBERADAS = '207372:PRETO';
+    const p = montar(cor('PRETO', TRES_BURACOS), [foto('PRETO')]);
+    expect(p.cores).toEqual([]);
+  });
+});
