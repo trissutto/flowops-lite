@@ -18,7 +18,7 @@ import { SQL_SO_QUEM_SEPARA } from '../common/loja-sem-separacao';
 import { sqlDisponivel, sqlReservadoPorSku } from '../common/estoque-reservado';
 import { coresDoFeed, tamanhosDoFeed } from '../common/atributos-do-feed';
 import { fotosVivas } from '../common/foto-viva';
-import { veredictoDaGrade } from '../common/grade-furada';
+import { veredictoDaGrade, gradeLiberada } from '../common/grade-furada';
 import { casaBusca } from '../common/busca-texto';
 import { ordenarGradeDaCategoria } from '../common/ordem-por-subcategoria';
 
@@ -1209,7 +1209,10 @@ export class LojaCatalogService {
        *    precisa ser republicado. Régua e medição em `common/grade-furada.ts`.
        */
       const grade = veredictoDaGrade(c.tamanhos);
-      if (grade.furada) {
+      // Exceção por cor (dono, 13/12/2026): a cor listada em
+      // `SITE_GRADE_FURADA_LIBERADAS` fica no ar mesmo furada. Só pula ESTA
+      // régua — o "fora do site" e o piso de 10 já decidiram acima.
+      if (grade.furada && !gradeLiberada([c.refDona, ref], c.nome)) {
         coresOcultas.push({
           nome: c.nome, estoque: c.estoque, refDona: c.refDona, marcaDona: c.marcaDona,
           motivo: 'grade_furada', faltando: grade.faltando,

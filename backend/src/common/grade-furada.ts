@@ -50,6 +50,57 @@ export function maxTamanhosZerados(): number {
   return Number.isFinite(bruto) && bruto >= 0 ? Math.trunc(bruto) : 2;
 }
 
+/**
+ * EXCEÇÃO POR COR — a cor que o dono mandou ficar no ar MESMO furada
+ * (ordem do dono, 13/12/2026: "sim, libere o Preto").
+ *
+ * O caso que a criou: 207372/PRETO tinha 91 peças na rede, 88 delas em 56, 58
+ * e 60, e nenhuma loja com 48, 50 ou 52. A régua escondia a cor (certo, pela
+ * regra) e com ela 88 peças de numeração grande que só vendiam no balcão —
+ * com anúncio rodando pra essa mesma peça. Realinhar não resolve: o número
+ * falta na REDE, não numa loja. Só reposição devolve a cor sozinha.
+ *
+ * `SITE_GRADE_FURADA_LIBERADAS` = lista `REF:COR` separada por vírgula ou
+ * ponto e vírgula (`207372:PRETO, BMM-100:MILITAR`). Vale sem deploy de código.
+ *
+ * ⚠️ É exceção SÓ a esta régua. A cor liberada continua obedecendo o "fora do
+ * site" da ficha e o piso de 10 peças por cor — liberar meia grade não é
+ * liberar cor que acabou. E a cliente vê os números zerados riscados, como em
+ * qualquer cor com 1 ou 2 buracos.
+ *
+ * ⚠️ Não some sozinha: quando a reposição chegar a entrada vira letra morta
+ * (a cor passaria na régua de qualquer jeito), mas se a grade PIORAR ela
+ * segue no ar até cair no piso. Quem tira é quem pôs — apagar da env.
+ */
+function chaveLiberada(ref: unknown, cor: unknown): string {
+  const limpa = (v: unknown) => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase();
+  return `${limpa(ref)}:${limpa(cor)}`;
+}
+
+export function coresLiberadas(): Set<string> {
+  const fora = new Set<string>();
+  for (const pedaco of String(process.env.SITE_GRADE_FURADA_LIBERADAS ?? '').split(/[,;]/)) {
+    const corte = pedaco.indexOf(':');
+    if (corte <= 0) continue;
+    const ref = pedaco.slice(0, corte);
+    const cor = pedaco.slice(corte + 1);
+    if (!ref.trim() || !cor.trim()) continue;
+    fora.add(chaveLiberada(ref, cor));
+  }
+  return fora;
+}
+
+/**
+ * A cor está na lista de exceção? Recebe as REFs pelas quais a cor atende —
+ * numa família a dona da cor pode ser a irmã, e quem digita a env olha a REF
+ * que está na tela, que pode ser qualquer uma das duas.
+ */
+export function gradeLiberada(refs: Array<string | null | undefined>, cor: string): boolean {
+  const liberadas = coresLiberadas();
+  if (!liberadas.size) return false;
+  return refs.some((ref) => !!ref && liberadas.has(chaveLiberada(ref, cor)));
+}
+
 export type VeredictoGrade = {
   /** true = esconder esta cor da vitrine enquanto a reposição não chega. */
   furada: boolean;
