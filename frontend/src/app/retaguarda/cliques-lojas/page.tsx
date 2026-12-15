@@ -173,7 +173,13 @@ type OpcaoSegmento = {
 type GastoConfigurado = { meta: boolean; google: boolean };
 /** Espelho COM credencial mas parado (token vencido): desde quando e por quê. */
 type EspelhoParado = { desde: string | null; motivo: string } | null;
-type GastoParado = { meta?: EspelhoParado; google?: EspelhoParado };
+/**
+ * `metaLoja` é a conta de anúncio das LOJAS FÍSICAS — não entra no ROAS do
+ * site, só no custo por contato do quadro "tráfego de lojas". Por isso o aviso
+ * dela mora naquele quadro e não nas pílulas de tráfego (15/12/2026: a conta de
+ * loja sem acesso apagava o ROAS do Meta inteiro, que estava chegando certo).
+ */
+type GastoParado = { meta?: EspelhoParado; google?: EspelhoParado; metaLoja?: EspelhoParado };
 type RespostaFunil = {
   de: string;
   ate: string;
@@ -910,7 +916,9 @@ export default function CliquesLojasPage() {
 
       {/* Logo abaixo do funil, e não numa aba escondida: é aqui que a pessoa
           entende POR QUE o número do funil mudou de tamanho. */}
-      {funil?.trafegoLojas && <TrafegoDeLojas dados={funil.trafegoLojas} />}
+      {funil?.trafegoLojas && (
+        <TrafegoDeLojas dados={funil.trafegoLojas} gastoParado={funil.gastoParado?.metaLoja} />
+      )}
 
       {/* QUAIS ANÚNCIOS SÃO "DE LOJAS" — fica colado no quadro acima porque é
           a regra que o alimenta. Aparece mesmo sem ninguém no quadro: é daqui
@@ -1406,9 +1414,12 @@ function RelatorioJornada({
  * unidade) e o que ela acabou fazendo no site mesmo assim — porque uma parte
  * compra, e essa venda não pode ficar sem dono.
  */
-function TrafegoDeLojas({ dados }: { dados: TrafegoLojas }) {
+function TrafegoDeLojas({ dados, gastoParado }: { dados: TrafegoLojas; gastoParado?: EspelhoParado }) {
   const { pessoas, contataram, contatos, navegaram, valorComprado, porUnidade, porCampanha } = dados;
   if (!pessoas) return null;
+  const paradoDesde = gastoParado?.desde
+    ? ` desde ${new Date(gastoParado.desde).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', timeZone: 'America/Sao_Paulo' })}`
+    : '';
 
   const pct = (n: number) => (pessoas > 0 ? Math.round((n / pessoas) * 100) : 0);
   const blocos = [
@@ -1477,6 +1488,15 @@ function TrafegoDeLojas({ dados }: { dados: TrafegoLojas }) {
               O custo é do espelho de gasto e casa pelo <strong>id</strong> da campanha; “—” quer dizer que
               não se sabe, nunca que foi de graça.
             </p>
+            {gastoParado && (
+              // O custo desta tabela vem da conta de anúncio das LOJAS. Parada,
+              // o custo fica velho ou "—" — e sem este aviso pareceria que os
+              // anúncios de loja pararam de gastar.
+              <p className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2 py-1.5 mt-2">
+                Custo dos anúncios de loja PARADO{paradoDesde} — {gastoParado.motivo}. O que aparece
+                abaixo não inclui o gasto recente do Meta das lojas. O ROAS do site não é afetado.
+              </p>
+            )}
           </div>
           <table className="w-full text-sm">
             <thead>

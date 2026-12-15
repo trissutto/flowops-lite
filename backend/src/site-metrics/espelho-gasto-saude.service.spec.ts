@@ -3,6 +3,7 @@ import {
   FALHAS_PARA_PARADO,
   espelhoParado,
   motivoDaFalha,
+  oQueFazer,
   SaudeDoEspelho,
 } from './espelho-gasto-saude.service';
 
@@ -59,6 +60,34 @@ describe('motivoDaFalha — o erro da API em palavra que muda a ação', () => {
     expect(motivoDaFalha('Error: OAuth 400: {"error":"invalid_grant"}')).toBe('token vencido ou revogado');
   });
 
+  /**
+   * 15/12/2026: o Graph carimba `"type":"OAuthException"` em QUASE TODO erro.
+   * A régua antiga casava nesse tipo e chamou de "token vencido" um 403 de
+   * conta sem acesso — mandando o dono trocar um token que estava bom.
+   */
+  it('403 (#200) de conta sem acesso é PERMISSÃO, não token — o erro de 15/12', () => {
+    const erro =
+      'Error: Meta 403 na conta 157208321008735: {"error":{"message":"(#200) Ad account owner has NOT ' +
+      'grant ads_management or ads_read permission, refer to https:\\/\\/developers.facebook.com\\/docs' +
+      '\\/marketing-api\\/get-started\\/authorization\\/#permissions-and-features for details.",' +
+      '"type":"OAuthException","co';
+    expect(motivoDaFalha(erro)).toBe('sem permissão na conta de anúncio');
+    expect(oQueFazer(motivoDaFalha(erro))).toContain('o token está bom');
+  });
+
+  it('limite de chamadas do Meta também vem como OAuthException — e não é token', () => {
+    const erro =
+      'Error: Meta 400 na conta 613189030710755: {"error":{"message":"(#17) User request limit reached",' +
+      '"type":"OAuthException","code":17}}';
+    expect(motivoDaFalha(erro)).toBe('limite de chamadas da API');
+  });
+
+  it('só o token manda trocar credencial no Railway', () => {
+    expect(oQueFazer('token vencido ou revogado')).toContain('Railway');
+    expect(oQueFazer('sem permissão na conta de anúncio')).not.toContain('Railway');
+    expect(oQueFazer('a API não respondeu')).toContain('log');
+  });
+
   it('não chama de token o que é rede', () => {
     expect(motivoDaFalha('TypeError: fetch failed')).toBe('a API não respondeu');
     expect(motivoDaFalha(null)).toBe('a coleta está dando erro');
@@ -110,6 +139,74 @@ describe('EspelhoGastoSaudeService', () => {
     expect(payload.body).toContain('desde 15/10/2026');
     expect(payload.body).toContain('token vencido ou revogado');
     expect(payload.tag).toBe('espelho-gasto-meta');
+  });
+
+  /**
+   * A conta das lojas é um espelho À PARTE (15/12/2026): o aviso dela não pode
+   * dizer que o ROAS do site sumiu, nem mandar trocar token quando falta acesso,
+   * nem datar o "desde" pelo dia do e-commerce (que está gravando hoje).
+   */
+  describe('meta_loja — a conta das lojas físicas', () => {
+    const antes = { ...process.env };
+    beforeEach(() => {
+      process.env.META_ADS_CONTAS = '111';
+      process.env.META_ADS_CONTAS_LOJA = '222';
+    });
+    afterEach(() => {
+      process.env = { ...antes };
+    });
+
+    const SEM_ACESSO = 'Error: Meta 403 na conta 222: {"error":{"message":"(#200) Ad account owner has NOT grant';
+
+    it('o aviso fala do quadro de lojas, livra o ROAS do site e manda dar ACESSO', async () => {
+      const { service, push } = montar();
+      for (let i = 0; i < 3; i++) await service.registrarFalha('meta_loja', SEM_ACESSO);
+      const [payload] = (push.sendToAdmins as jest.Mock).mock.calls[0];
+      expect(payload.title).toBe('Gasto do Meta das lojas parou de chegar');
+      expect(payload.body).toContain('sem permissão na conta de anúncio');
+      expect(payload.body).toContain('o ROAS do e-commerce NÃO é afetado');
+      expect(payload.body).toContain('Usuários do sistema');
+      expect(payload.body).not.toContain('Railway');
+      expect(payload.tag).toBe('espelho-gasto-meta_loja');
+    });
+
+    it('o "desde" olha só as contas do grupo — senão é sempre hoje', async () => {
+      const { service, prisma } = montar();
+      for (let i = 0; i < 3; i++) await service.registrarFalha('meta_loja', SEM_ACESSO);
+      const [sql, contas] = (prisma.$queryRawUnsafe as jest.Mock).mock.calls[0];
+      expect(sql).toContain('conta_id = ANY($1::text[])');
+      expect(contas).toEqual(['222']);
+
+      (prisma.$queryRawUnsafe as jest.Mock).mockClear();
+      await service.parado('meta_loja');
+      expect((prisma.$queryRawUnsafe as jest.Mock).mock.calls[0][1]).toEqual(['222']);
+    });
+
+    it('loja parada NÃO mexe no espelho do e-commerce', async () => {
+      const { service } = montar();
+      for (let i = 0; i < 3; i++) await service.registrarFalha('meta_loja', SEM_ACESSO);
+      expect(await service.parado('meta_loja')).toMatchObject({ motivo: 'sem permissão na conta de anúncio' });
+      expect(await service.parado('meta')).toBeNull();
+    });
+
+    it('o vigia diário cobre a conta das lojas', async () => {
+      const { service, push, prisma } = montar();
+      (prisma.appConfig.findUnique as jest.Mock).mockImplementation(async ({ where }: any) =>
+        where.key === 'espelho.gasto.meta_loja'
+          ? {
+              valueJson: JSON.stringify({
+                ultimoSucessoEm: null,
+                ultimaFalhaEm: new Date().toISOString(),
+                ultimoErro: SEM_ACESSO,
+                falhasSeguidas: 200,
+              }),
+            }
+          : null,
+      );
+      await service.vigiar();
+      expect(push.sendToAdmins).toHaveBeenCalledTimes(1);
+      expect((push.sendToAdmins as jest.Mock).mock.calls[0][0].tag).toBe('espelho-gasto-meta_loja');
+    });
   });
 
   it('sucesso zera a contagem e a tela volta a confiar no espelho', async () => {

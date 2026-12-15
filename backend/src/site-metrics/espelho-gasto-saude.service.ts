@@ -3,6 +3,7 @@ import { Cron } from '@nestjs/schedule';
 import { PrismaService } from '../prisma/prisma.service';
 import { PushService } from '../push/push.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
+import { contasDeLoja, contasEcommerce } from '../common/contas-de-anuncio';
 
 /**
  * A SAÚDE DOS ESPELHOS DE GASTO — porque o do Meta ficou 52 dias parado e a
@@ -35,10 +36,36 @@ import { WhatsappService } from '../whatsapp/whatsapp.service';
  * 4. E a informação vai atrás da pessoa: push pros admins na hora em que o
  *    espelho vira "parado", e de novo todo dia às 10h20 enquanto continuar.
  *
+ * ── A CONTA DE LOJA NÃO APAGA O ROAS DO SITE (15/12/2026) ──
+ *
+ * O token trocado em 06/12 lê a conta do e-commerce e NÃO tem acesso à conta
+ * das lojas (`01 Locais`): o Meta responde 403 `(#200)` só nela. A coleta do
+ * e-commerce gravava normalmente toda hora — e mesmo assim a tela passou nove
+ * dias dizendo "gasto do Meta PARADO — token vencido ou revogado" e escondendo
+ * o ROAS do Meta inteiro. Três erros somados:
+ *
+ * 1. Qualquer conta que falhasse carimbava falha no espelho `meta` todo. Só
+ *    que a tela de ROAS nem USA a conta de loja (ela é excluída de propósito,
+ *    `common/contas-de-anuncio.ts`). Agora são dois carimbos: `meta` segue as
+ *    contas de e-commerce, `meta_loja` as de loja física.
+ * 2. `motivoDaFalha` chamava de "token vencido" todo erro com
+ *    `"type":"OAuthException"` — e o Graph usa esse tipo em QUASE TUDO
+ *    (permissão, limite de chamada, parâmetro). Mandava o dono trocar um token
+ *    que estava bom, quando o conserto era dar acesso à conta.
+ * 3. O "desde" caía no `MAX(dia)` da tabela inteira — que é HOJE, porque o
+ *    e-commerce está gravando. "Parado desde hoje", todo dia. Agora o último
+ *    dia gravado é o das contas daquele grupo.
+ *
  * Nunca lança. Vigia que derruba o que vigia é pior que o problema.
  */
 
-export type PlataformaDeGasto = 'meta' | 'google';
+/**
+ * `meta` = as contas de E-COMMERCE do Meta (o que a tela de ROAS divide).
+ * `meta_loja` = as contas de LOJA FÍSICA (o custo por contato do quadro de
+ * lojas). São dois espelhos pra saúde porque são dois números na tela — ver
+ * "A CONTA DE LOJA NÃO APAGA O ROAS DO SITE" logo abaixo.
+ */
+export type PlataformaDeGasto = 'meta' | 'meta_loja' | 'google';
 
 export interface SaudeDoEspelho {
   ultimoSucessoEm: string | null;
@@ -79,6 +106,9 @@ export function espelhoParado(s: SaudeDoEspelho | null, agora = Date.now()): boo
   return Number.isFinite(quando) && agora - quando <= FALHA_VALE_POR_MS;
 }
 
+const MOTIVO_TOKEN = 'token vencido ou revogado';
+const MOTIVO_PERMISSAO = 'sem permissão na conta de anúncio';
+
 /**
  * O erro da API em uma frase que o dono entende. O texto cru (JSON do Graph,
  * stack do fetch) fica no log; aqui só o que muda a AÇÃO: token vencido pede
@@ -86,21 +116,70 @@ export function espelhoParado(s: SaudeDoEspelho | null, agora = Date.now()): boo
  */
 export function motivoDaFalha(erro: string | null): string {
   const e = String(erro || '');
-  if (/OAuthException|"code":\s*190|invalid_grant|UNAUTHENTICATED|expired|\b401\b/i.test(e)) {
-    return 'token vencido ou revogado';
+  // TOKEN é só o que É token: código 190 do Graph, "access token" na mensagem,
+  // 401, `invalid_grant` do Google. `"type":"OAuthException"` NÃO entra — o
+  // Graph carimba esse tipo em permissão (#200), limite (#17) e parâmetro
+  // (#100) também, e foi assim que um 403 de conta sem acesso virou "token
+  // vencido" na tela por nove dias (06 a 15/12/2026).
+  if (/"code":\s*190\b|code 190\b|access token|invalid_grant|UNAUTHENTICATED|\bexpired\b|\b401\b/i.test(e)) {
+    return MOTIVO_TOKEN;
   }
-  if (/\b403\b|PERMISSION_DENIED|permission/i.test(e)) return 'sem permissão na conta de anúncio';
-  if (/\b429\b|rate limit|RESOURCE_EXHAUSTED|#17\b|#4\b/i.test(e)) return 'limite de chamadas da API';
+  if (/\(#(200|10|3)\)|"code":\s*(200|10|3)\b|\b403\b|PERMISSION_DENIED|permission/i.test(e)) {
+    return MOTIVO_PERMISSAO;
+  }
+  if (
+    /\b429\b|rate limit|too many calls|RESOURCE_EXHAUSTED|#17\b|#4\b|\(#(32|613)\)|"code":\s*(4|17|32|613|8000\d)\b/i.test(e)
+  ) {
+    return 'limite de chamadas da API';
+  }
   if (/timeout|aborted|ECONN|ENOTFOUND|fetch failed/i.test(e)) return 'a API não respondeu';
   return 'a coleta está dando erro';
 }
 
-const NOME: Record<PlataformaDeGasto, string> = { meta: 'Meta', google: 'Google' };
+const NOME: Record<PlataformaDeGasto, string> = {
+  meta: 'Meta',
+  meta_loja: 'Meta das lojas',
+  google: 'Google',
+};
 const TABELA: Record<PlataformaDeGasto, string> = {
   meta: 'meta_ads_gasto_dia',
+  meta_loja: 'meta_ads_gasto_dia',
   google: 'google_ads_gasto_dia',
 };
 const chave = (p: PlataformaDeGasto) => `espelho.gasto.${p}`;
+
+/** Todos os espelhos vigiados — o cron diário e a tela passam por esta lista. */
+export const ESPELHOS_VIGIADOS: readonly PlataformaDeGasto[] = ['meta', 'meta_loja', 'google'];
+
+/**
+ * As contas de cada grupo do Meta, pra o "desde quando" olhar só as linhas
+ * DELE. `null` = a tabela inteira (Google, que ainda é um espelho só).
+ * Conta que estiver nas duas envs conta como e-commerce — é o que a coleta faz.
+ */
+function contasDoGrupo(p: PlataformaDeGasto): string[] | null {
+  if (p === 'meta') return contasEcommerce();
+  if (p === 'meta_loja') {
+    const ecommerce = new Set(contasEcommerce());
+    return contasDeLoja().filter((c) => !ecommerce.has(c));
+  }
+  return null;
+}
+
+/**
+ * O QUE FAZER — porque "trocar a credencial no Railway" só conserta token.
+ * Permissão se conserta no Gerenciador de Negócios do Meta; mandar trocar o
+ * token ali é mandar gerar outro igual, com a mesma falta de acesso.
+ */
+export function oQueFazer(motivo: string): string {
+  if (motivo === MOTIVO_TOKEN) return 'Conserto: gerar a credencial nova e trocar no Railway.';
+  if (motivo === MOTIVO_PERMISSAO) {
+    return (
+      'Conserto: o token está bom — falta dar acesso à conta de anúncio pro usuário do sistema ' +
+      'do token (Configurações do negócio → Usuários do sistema → Atribuir ativos → Contas de anúncio).'
+    );
+  }
+  return 'Conserto: olhar o erro no log do Railway.';
+}
 
 @Injectable()
 export class EspelhoGastoSaudeService {
@@ -181,7 +260,7 @@ export class EspelhoGastoSaudeService {
   /** 10h20 de Brasília (o Railway roda em UTC). Repete enquanto estiver parado. */
   @Cron('20 13 * * *', { name: 'espelho-gasto-vigia' })
   async vigiar(): Promise<void> {
-    for (const p of ['meta', 'google'] as const) {
+    for (const p of ESPELHOS_VIGIADOS) {
       try {
         const s = await this.ler(p);
         if (espelhoParado(s)) await this.avisar(p, s);
@@ -198,9 +277,15 @@ export class EspelhoGastoSaudeService {
       : '';
     const motivo = motivoDaFalha(s.ultimoErro);
     const titulo = `Gasto do ${NOME[p]} parou de chegar`;
+    // O que some da tela depende de QUAL espelho parou — a conta de loja não
+    // entra no ROAS do site, e dizer que entra é o alarme falso de 15/12.
+    const efeito =
+      p === 'meta_loja'
+        ? 'O quadro "tráfego de lojas" fica sem custo por contato; o ROAS do e-commerce NÃO é afetado.'
+        : `A tela de conversão fica sem ROAS do ${NOME[p]} até isso ser resolvido.`;
     const corpo =
       `O sistema não recebe o gasto dos anúncios do ${NOME[p]}${desdeTxt} (${motivo}). ` +
-      `A tela de conversão fica sem ROAS do ${NOME[p]} até a credencial ser trocada no Railway.`;
+      `${efeito} ${oQueFazer(motivo)}`;
 
     this.logger.error(`[espelho-gasto] ${titulo}: ${corpo} | erro: ${s.ultimoErro}`);
 
@@ -232,10 +317,19 @@ export class EspelhoGastoSaudeService {
 
   /** O último dia que TEM linha no espelho — a melhor pista de "desde quando". */
   private async ultimoDiaGravado(p: PlataformaDeGasto): Promise<string | null> {
-    // Nome de tabela vem do mapa fixo acima, nunca de fora.
-    const r = await this.prisma.$queryRawUnsafe<Array<{ ultimo: Date | null }>>(
-      `SELECT MAX(dia) AS ultimo FROM ${TABELA[p]}`,
-    );
+    // Nome de tabela vem do mapa fixo acima, nunca de fora; as contas vão como
+    // parâmetro. O recorte por conta é o que impede o "parado desde HOJE": a
+    // tabela do Meta guarda e-commerce e loja juntos, e o MAX da tabela inteira
+    // é sempre o dia do grupo que está funcionando.
+    const contas = contasDoGrupo(p);
+    const r = contas?.length
+      ? await this.prisma.$queryRawUnsafe<Array<{ ultimo: Date | null }>>(
+          `SELECT MAX(dia) AS ultimo FROM ${TABELA[p]} WHERE conta_id = ANY($1::text[])`,
+          contas,
+        )
+      : await this.prisma.$queryRawUnsafe<Array<{ ultimo: Date | null }>>(
+          `SELECT MAX(dia) AS ultimo FROM ${TABELA[p]}`,
+        );
     const d = r[0]?.ultimo;
     if (!d) return null;
     // A coluna é DATE: chega como meia-noite UTC, que em Brasília ainda é o dia

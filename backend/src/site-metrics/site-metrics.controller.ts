@@ -325,9 +325,13 @@ export class SiteMetricsController {
         this.service.segmentosDisponiveis(inicio, fim),
       ]);
     // Espelho com credencial MAS parado (token vencido) — ver `gastoParado`.
-    const [metaParado, googleParado] = await Promise.all([
+    // `metaLoja` é a conta de anúncio das LOJAS FÍSICAS: não entra no ROAS (a
+    // tela a exclui), então não mexe em `gastoConfigurado` — só avisa no quadro
+    // "tráfego de lojas", que é onde o custo dela aparece.
+    const [metaParado, googleParado, metaLojaParado] = await Promise.all([
       this.metaAds.configurado() ? this.espelhoSaude.parado('meta') : null,
       this.googleAds.configurado() ? this.espelhoSaude.parado('google') : null,
+      this.metaAds.configurado() ? this.espelhoSaude.parado('meta_loja') : null,
     ]);
     return {
       de: inicio.toISOString(),
@@ -357,7 +361,7 @@ export class SiteMetricsController {
        * escrever "parado desde 15/10 — token vencido" em vez de "não
        * configurado", que mandaria o dono procurar uma env que existe.
        */
-      gastoParado: { meta: metaParado, google: googleParado },
+      gastoParado: { meta: metaParado, google: googleParado, metaLoja: metaLojaParado },
       campanhasDeLojas,
       etapas,
       diagnosticos,
