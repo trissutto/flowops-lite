@@ -31,6 +31,49 @@ export function janelasDeDias(
 }
 
 /**
+ * A coleta terminou, mas uma ou mais contas falharam. Carrega QUAIS, pra quem
+ * chama poder separar "o e-commerce parou" de "a conta das lojas parou" — a
+ * mensagem em texto continua igual, é ela que volta no sync manual.
+ */
+export class ColetaParcialError extends Error {
+  constructor(
+    readonly gravadas: number,
+    /** conta → erro (já cortado). */
+    readonly falhas: ReadonlyMap<string, string>,
+  ) {
+    super(
+      `${gravadas} linha(s) gravada(s), mas ${falhas.size} conta(s) falharam: ` +
+        [...falhas.values()].join(' | '),
+    );
+    this.name = 'ColetaParcialError';
+  }
+}
+
+/**
+ * Reparte as falhas da coleta entre os dois grupos de conta. Pura, pra ter
+ * teste. `null` = aquele grupo coletou inteiro.
+ *
+ * Existe por causa de 15/12/2026: a conta das lojas respondia 403 (token sem
+ * acesso a ela) e isso carimbava o Meta INTEIRO como parado — a tela escondia
+ * o ROAS do e-commerce, cujo gasto estava chegando certinho toda hora.
+ *
+ * Só entra o erro das contas DO grupo, sem o "N linha(s) gravada(s)" da frente:
+ * quem classifica o motivo (`motivoDaFalha`) procura 401/403/429 no texto, e
+ * uma coleta de 403 linhas não pode virar "sem permissão".
+ */
+export function falhasPorGrupo(
+  falhas: ReadonlyMap<string, string>,
+  ecommerce: readonly string[],
+  loja: readonly string[],
+): { ecommerce: string | null; loja: string | null } {
+  const juntar = (contas: readonly string[]) => {
+    const erros = contas.filter((c) => falhas.has(c)).map((c) => falhas.get(c) as string);
+    return erros.length ? erros.join(' | ') : null;
+  };
+  return { ecommerce: juntar(ecommerce), loja: juntar(loja) };
+}
+
+/**
  * O GASTO DE ANÚNCIO, ESPELHADO NO POSTGRES.
  *
  * A tela de conversão sabia quanto ENTROU (pedido pago, com `utm_id`) e não
@@ -103,18 +146,42 @@ export class MetaAdsService {
   @Cron('7 * * * *')
   async cronColeta(): Promise<void> {
     if (!this.configurado()) return;
+    // Conta nas duas envs conta como e-commerce (é o que entra no ROAS).
+    const ecommerce = contasEcommerce(this.config.get<string>('META_ADS_CONTAS'));
+    const loja = contasDeLoja(this.config.get<string>('META_ADS_CONTAS_LOJA')).filter(
+      (c) => !ecommerce.includes(c),
+    );
+    let erroEcommerce: string | null = null;
+    let erroLoja: string | null = null;
     try {
       const n = await this.coletar(7);
       this.logger.log(`gasto de anúncio atualizado: ${n} linha(s)`);
-      await this.saude.registrarSucesso('meta');
     } catch (err) {
       // NUNCA lança: relatório sem gasto é pior que relatório, mas derrubar o
       // processo por causa de métrica é inaceitável.
       this.logger.error(`falha ao coletar gasto do Meta: ${String(err)}`);
-      // O log acima ninguém lê de hora em hora — foi assim que o token vencido
-      // em 15/10/2026 passou 52 dias sem ninguém saber. O carimbo vai pra
-      // `app_config`, e de lá pra tela e pro push (`espelho-gasto-saude`).
-      await this.saude.registrarFalha('meta', err);
+      if (err instanceof ColetaParcialError) {
+        ({ ecommerce: erroEcommerce, loja: erroLoja } = falhasPorGrupo(err.falhas, ecommerce, loja));
+      } else {
+        // Erro que não é de conta nenhuma (não deveria existir — `coletar`
+        // embrulha tudo): na dúvida, os dois grupos ficam sem saber.
+        erroEcommerce = erroLoja = String(err);
+      }
+    }
+    // O log acima ninguém lê de hora em hora — foi assim que o token vencido
+    // em 15/10/2026 passou 52 dias sem ninguém saber. O carimbo vai pra
+    // `app_config`, e de lá pra tela e pro push (`espelho-gasto-saude`).
+    //
+    // UM CARIMBO POR GRUPO (15/12/2026): a tela de ROAS só usa as contas de
+    // e-commerce; a de loja alimenta o custo por contato do quadro de lojas.
+    // Conta de loja sem acesso avisa no quadro DELA e não apaga o ROAS do site.
+    if (ecommerce.length) {
+      if (erroEcommerce) await this.saude.registrarFalha('meta', erroEcommerce);
+      else await this.saude.registrarSucesso('meta');
+    }
+    if (loja.length) {
+      if (erroLoja) await this.saude.registrarFalha('meta_loja', erroLoja);
+      else await this.saude.registrarSucesso('meta_loja');
     }
   }
 
@@ -153,12 +220,7 @@ export class MetaAdsService {
         }
       }
     }
-    if (falhas.size) {
-      throw new Error(
-        `${gravadas} linha(s) gravada(s), mas ${falhas.size} conta(s) falharam: ` +
-          [...falhas.values()].join(' | '),
-      );
-    }
+    if (falhas.size) throw new ColetaParcialError(gravadas, falhas);
     return gravadas;
   }
 
