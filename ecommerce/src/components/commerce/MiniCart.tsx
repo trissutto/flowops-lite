@@ -181,9 +181,10 @@ export function MiniCart() {
      * como estava.
      */
     .map((irma) => {
-      const casada = corDoLook
-        ? (irma.cores ?? []).find((c) => c.nome === corDoLook)
-        : undefined;
+      // Look com cor cadastrada ganha: é a cor da foto, mesmo que o nome dela
+      // não seja igual ao da peça que entrou na sacola.
+      const alvo = irma.cor ?? corDoLook;
+      const casada = alvo ? (irma.cores ?? []).find((c) => c.nome === alvo) : undefined;
       return casada
         ? { ...irma, imagem: casada.imagem ?? irma.imagem, corDoLook: casada.nome }
         : { ...irma, corDoLook: null as string | null };

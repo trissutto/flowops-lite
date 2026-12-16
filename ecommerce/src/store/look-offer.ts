@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { irmasDoLookNaCor } from '@/lib/commerce/look-por-cor';
 import type { PecaApi } from '@/services/products';
 
 /**
@@ -45,7 +46,8 @@ export const useLookOfferStore = create<LookOfferState>((set) => ({
   oferecer: (look, cor) =>
     set({
       nomeLook: look?.nome ?? null,
-      irmas: (look?.pecas ?? []).filter((p) => !p.atual && p.disponivel),
+      // Look de uma cor só não vira oferta pra quem levou a outra cor.
+      irmas: irmasDoLookNaCor(look, cor).filter((p) => p.disponivel),
       corEscolhida: look ? (cor ?? null) : null,
     }),
 }));

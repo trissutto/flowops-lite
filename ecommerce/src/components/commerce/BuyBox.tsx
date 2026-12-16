@@ -27,6 +27,7 @@ import {
 import { useMounted, useNearViewport } from '@/hooks';
 import { cn, discountPercent, formatPrice } from '@/lib/utils';
 import { codigoDaVariacao } from '@/lib/commerce/variacao';
+import { hrefDaIrma, irmasDoLookNaCor } from '@/lib/commerce/look-por-cor';
 import { rotuloDaCor, type PecaApi } from '@/services/products';
 import type { Product } from '@/types';
 import { STORE_POLICIES } from '@/data/store-policies';
@@ -144,7 +145,7 @@ export function BuyBox({
   /** As peças que saem na MESMA foto (curadoria de /retaguarda/looks). */
   look?: PecaApi['look'];
 }) {
-  const irmasDoLook = (look?.pecas ?? []).filter((p) => !p.atual);
+  const irmasDoLook = irmasDoLookNaCor(look, corSelecionada);
   const [sizeLocal, setSizeLocal] = useState<string | null>(null);
   // Controlado quando o pai manda o prop; senão, estado próprio.
   const size = tamanho !== undefined ? tamanho : sizeLocal;
@@ -602,7 +603,7 @@ export function BuyBox({
             {irmasDoLook.map((p) => (
               <Link
                 key={p.ref}
-                href={`/produto/${p.slug}`}
+                href={hrefDaIrma(p)}
                 className="group flex items-center gap-3 rounded-sm border border-border bg-surface-alt/60 px-3 py-2.5 transition-colors duration-[320ms] hover:border-ink-soft"
               >
                 {p.imagem && (

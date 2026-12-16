@@ -8,6 +8,7 @@ import { ProductGallery } from '@/components/commerce/ProductGallery';
 import { BuyBox, PrecoDaPeca, TituloDaPeca } from '@/components/commerce/BuyBox';
 import { useToast } from '@/components/feedback/ToastProvider';
 import { useEstoqueAoVivo } from '@/hooks/useEstoqueAoVivo';
+import { corDeAbertura } from '@/lib/commerce/look-por-cor';
 import { youtubeId } from '@/lib/youtube';
 import { trackColorSwitch } from '@/lib/tracking';
 import { BLUR_DATA_URL, cn } from '@/lib/utils';
@@ -79,13 +80,7 @@ export function EscolhaDaPeca({
    * "✓ Cor escolhida: X" embaixo; trocar é um toque. O link com `?cor=`
    * continua ganhando de tudo.
    */
-  const melhorCor = useMemo(() => {
-    const comFotoEEstoque = cores
-      .filter((c) => c.estoque > 0 && c.fotos.length > 0)
-      .sort((a, b) => b.estoque - a.estoque);
-    const comEstoque = cores.filter((c) => c.estoque > 0);
-    return (comFotoEEstoque[0] ?? comEstoque[0] ?? cores[0])?.nome ?? null;
-  }, [cores]);
+  const melhorCor = useMemo(() => corDeAbertura(cores), [cores]);
 
   const inicial = useMemo(() => {
     if (corInicial && cores.some((c) => c.nome === corInicial)) return corInicial;

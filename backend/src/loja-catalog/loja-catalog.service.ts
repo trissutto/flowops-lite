@@ -20,6 +20,7 @@ import { coresDoFeed, tamanhosDoFeed } from '../common/atributos-do-feed';
 import { fotosVivas } from '../common/foto-viva';
 import { veredictoDaGrade, gradeLiberada } from '../common/grade-furada';
 import { casaBusca } from '../common/busca-texto';
+import { montarLookDaPagina } from '../common/look-por-cor';
 import { ordenarGradeDaCategoria } from '../common/ordem-por-subcategoria';
 
 /**
@@ -3699,23 +3700,33 @@ export class LojaCatalogService {
    * divergem do que a cliente vê no resto do site. Membro fora da vitrine
    * (despublicado, sem foto) simplesmente não aparece; look que resolver
    * menos de 2 peças não vale um bloco.
+   *
+   * COR (16/12/2026): a peça pode entrar no look numa cor só — ver
+   * `common/look-por-cor.ts`. Aí o card sai com a foto, o preço e o nome
+   * DESSA cor, e cor que saiu da vitrine some igual peça que saiu.
    */
 
   /** O card compacto de um membro do look, resolvido pelo catálogo. */
-  private cartaoDoLook(catalogo: any[], ref: string): any | null {
+  private cartaoDoLook(catalogo: any[], ref: string, cor?: string | null): any | null {
     const alvo = this.normRef(ref);
     const c = catalogo.find(
       (p: any) => this.normRef(p.ref) === alvo || this.normRef(p.ref) === refBaseOf(alvo),
     );
     if (!c) return null;
+    const vendaveis = (c.cores ?? []).filter((x: any) => x?.nome && x.estoque > 0 && x.fotos?.length);
+    const daCor = cor ? vendaveis.find((x: any) => chaveDaCor(x.nome) === chaveDaCor(cor)) : null;
+    if (cor && !daCor) return null;
+    const preco = daCor?.preco > 0 ? daCor.preco : c.preco;
     return {
       ref: c.ref,
       slug: c.slug,
       nome: c.nome,
-      preco: c.preco,
-      precoPix: c.precoPix,
-      imagem: c.imagens?.[0]?.src ?? null,
+      preco,
+      precoPix: preco === c.preco ? c.precoPix : Number((preco * 0.95).toFixed(2)),
+      imagem: (daCor ? daCor.fotos[0]?.src : c.imagens?.[0]?.src) ?? null,
       disponivel: !!c.disponivel,
+      /** A cor do look, com o nome do catálogo. null = qualquer cor. */
+      cor: daCor ? String(daCor.nome) : null,
       /**
        * AS CORES VENDÁVEIS DA IRMÃ, com a foto de cada uma (21/08).
        *
@@ -3728,8 +3739,7 @@ export class LojaCatalogService {
        *
        * Enxuta de propósito (nome + 1 foto): o payload da PDP carrega isto.
        */
-      cores: (c.cores ?? [])
-        .filter((x: any) => x?.nome && x.estoque > 0 && x.fotos?.length)
+      cores: (daCor ? [daCor] : vendaveis)
         .map((x: any) => ({ nome: String(x.nome), imagem: x.fotos[0]?.src ?? null })),
     };
   }
@@ -3749,25 +3759,19 @@ export class LojaCatalogService {
         select: { lookId: true },
       });
       if (!membros.length) return null;
-      const look = await (this.prisma as any).siteLook.findFirst({
+      const looks: any[] = await (this.prisma as any).siteLook.findMany({
         where: { id: { in: membros.map((m) => m.lookId) } },
         include: { pecas: true },
         orderBy: { criadoEm: 'desc' },
       });
-      if (!look) return null;
+      if (!looks.length) return null;
 
       const catalogo = await this.catalogoDaVitrine();
-      const vistos = new Set<string>();
-      const pecas = (look.pecas as any[])
-        .map((m) => {
-          const cartao = this.cartaoDoLook(catalogo, m.ref);
-          if (!cartao || vistos.has(cartao.ref)) return null;
-          vistos.add(cartao.ref);
-          return { ...cartao, atual: refs.has(this.normRef(m.ref)) || cartao.ref === peca.ref };
-        })
-        .filter(Boolean);
-      if (pecas.length < 2) return null;
-      return { id: look.id, nome: look.nome, pecas };
+      return montarLookDaPagina<any>(
+        looks,
+        (m, cartao) => refs.has(this.normRef(m.ref)) || cartao?.ref === peca.ref,
+        (m) => this.cartaoDoLook(catalogo, m.ref, m.cor),
+      );
     } catch (e: any) {
       this.logger.warn(`[look] falha ao resolver look da peça ${peca?.ref}: ${e?.message || e}`);
       return null;
@@ -3788,8 +3792,11 @@ export class LojaCatalogService {
       criadoEm: l.criadoEm,
       pecas: (l.pecas as any[]).map((m) => ({
         ref: m.ref,
+        cor: m.cor ?? null,
         // null = fora da vitrine agora (sem foto/despublicada) — a tela avisa.
-        cartao: this.cartaoDoLook(catalogo, m.ref),
+        cartao: this.cartaoDoLook(catalogo, m.ref, m.cor),
+        /** As cores que dá pra escolher — as que estão à venda no site agora. */
+        coresDisponiveis: (this.cartaoDoLook(catalogo, m.ref)?.cores ?? []).map((c: any) => c.nome),
       })),
     }));
   }
@@ -3818,6 +3825,34 @@ export class LojaCatalogService {
       update: {},
     });
     return { ok: true };
+  }
+
+  /**
+   * Em que cor a peça entra no look. Vazio = qualquer cor. A cor é conferida
+   * contra o catálogo: cor digitada errada gravaria um look que nunca aparece,
+   * sem erro nenhum na tela.
+   */
+  async definirCorNoLook(lookId: string, ref: string, cor?: string | null) {
+    const limpa = this.normRef(ref);
+    let gravar: string | null = null;
+    if (String(cor ?? '').trim()) {
+      const catalogo = await this.catalogoDaVitrine();
+      const cartao = this.cartaoDoLook(catalogo, limpa, cor);
+      if (!cartao) {
+        const tem = (this.cartaoDoLook(catalogo, limpa)?.cores ?? []).map((c: any) => c.nome);
+        throw new BadRequestException(
+          `A ${limpa} não tem a cor ${String(cor).trim()} à venda no site agora` +
+            (tem.length ? ` (tem: ${tem.join(', ')}).` : '.'),
+        );
+      }
+      gravar = cartao.cor;
+    }
+    const r = await (this.prisma as any).siteLookPeca.updateMany({
+      where: { lookId, ref: limpa },
+      data: { cor: gravar },
+    });
+    if (!r.count) throw new NotFoundException('Esta peça não está mais neste look');
+    return { ok: true, cor: gravar };
   }
 
   async removerPecaDoLook(lookId: string, ref: string) {

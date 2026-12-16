@@ -8,6 +8,10 @@
  * decide o que combina é gente, aqui — a vitrine só obedece. A PDP de cada
  * peça do look mostra as irmãs no bloco "Complete o look".
  *
+ * COR (16/12/2026): cada peça pode entrar no look numa cor só. Escolhida, as
+ * irmãs só aparecem pra quem está vendo essa cor, e nas páginas das irmãs a
+ * peça aparece na foto dessa cor. "Todas as cores" é o de sempre.
+ *
  * Fase 2 (combinada): quando houver mais fotos de conjunto, o look ganha
  * botão "Comprar o look" e card próprio na vitrine — a estrutura já é esta.
  */
@@ -21,6 +25,10 @@ type PecaDoLook = {
   ref: string;
   /** null = fora da vitrine agora (sem foto/despublicada). */
   cartao: { ref: string; slug: string; nome: string; preco: number; imagem: string | null } | null;
+  /** O look vale só nesta cor da peça. null = todas. */
+  cor?: string | null;
+  /** Cores à venda no site agora — as que dá pra escolher. */
+  coresDisponiveis?: string[];
 };
 
 type Look = {
@@ -90,6 +98,19 @@ export default function LooksPage() {
     }
   };
 
+  const mudarCor = async (lookId: string, ref: string, cor: string) => {
+    setErro('');
+    try {
+      await api(`/loja-catalog/looks/${lookId}/pecas/${encodeURIComponent(ref)}/cor`, {
+        method: 'POST',
+        body: JSON.stringify({ cor: cor || null }),
+      });
+      await carregar();
+    } catch (e: any) {
+      setErro(e?.message || 'Não consegui mudar a cor');
+    }
+  };
+
   const removerPeca = async (lookId: string, ref: string) => {
     try {
       await api(`/loja-catalog/looks/${lookId}/pecas/${encodeURIComponent(ref)}`, { method: 'DELETE' });
@@ -122,6 +143,7 @@ export default function LooksPage() {
           </h1>
           <p className="text-sm text-slate-500">
             Peças que saem na mesma foto se vendem juntas — cada uma puxa as irmãs na página do produto.
+            Escolha uma cor na peça quando o look valer só nela.
           </p>
         </div>
         <button
@@ -217,7 +239,22 @@ export default function LooksPage() {
                           <div className="text-slate-500">R$ {Number(p.cartao.preco).toFixed(2)}</div>
                         </>
                       ) : (
-                        <div className="text-amber-700">fora da vitrine agora</div>
+                        <div className="text-amber-700">
+                          {p.cor && p.coresDisponiveis?.length ? `${p.cor} fora da vitrine agora` : 'fora da vitrine agora'}
+                        </div>
+                      )}
+                      {(p.cor || !!p.coresDisponiveis?.length) && (
+                        <select
+                          value={p.cor || ''}
+                          onChange={(e) => mudarCor(l.id, p.ref, e.target.value)}
+                          aria-label={`Cor da ${p.ref} neste look`}
+                          className="mt-1 max-w-[160px] border border-[#E7E2D8] rounded bg-white px-1 py-0.5 text-xs text-slate-700"
+                        >
+                          <option value="">Todas as cores</option>
+                          {[...new Set([...(p.cor ? [p.cor] : []), ...(p.coresDisponiveis || [])])].map((c) => (
+                            <option key={c} value={c}>Só {c}</option>
+                          ))}
+                        </select>
                       )}
                     </div>
                     <button

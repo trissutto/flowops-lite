@@ -1,10 +1,14 @@
+'use client';
+
+import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
 import { Container } from '@/components/layout/Container';
 import { Section } from '@/components/layout/Section';
 import { SectionTitle } from '@/components/sections/SectionTitle';
+import { corDeAbertura, hrefDaIrma, irmasDoLookNaCor } from '@/lib/commerce/look-por-cor';
 import { formatPrice } from '@/lib/utils';
-import type { PecaApi } from '@/services/products';
+import type { CorApi, PecaApi } from '@/services/products';
 
 /**
  * COMPLETE O LOOK — as peças que saem na MESMA foto (dono, 13/08/2026).
@@ -14,12 +18,27 @@ import type { PecaApi } from '@/services/products';
  * nada aqui é algoritmo. Fase 2 combinada: botão "Comprar o look" que joga
  * todas as peças na sacola de uma vez, quando houver mais fotos de conjunto.
  *
- * Server component: o dado já chega no payload da peça (`peca.look`), zero
- * fetch extra. A própria peça da página vem marcada com `atual` e fica de
- * fora — o bloco só existe se sobrar pelo menos UMA irmã.
+ * O dado já chega no payload da peça (`peca.look`), zero fetch extra. A
+ * própria peça da página vem marcada com `atual` e fica de fora — o bloco só
+ * existe se sobrar pelo menos UMA irmã.
+ *
+ * Virou client em 16/12: o look pode valer só numa cor, e a cor escolhida mora
+ * no `?cor=` da URL, que a `EscolhaDaPeca` reescreve a cada troca. Link sem
+ * cor cai na mesma cor em que a página abre (`corDeAbertura`).
  */
-export function CompleteOLook({ look }: { look: PecaApi['look'] }) {
-  const irmas = (look?.pecas ?? []).filter((p) => !p.atual);
+export function CompleteOLook({
+  look,
+  cores,
+  corInicial,
+}: {
+  look: PecaApi['look'];
+  cores: CorApi[];
+  /** A cor que o LINK pediu, já validada pelo servidor. */
+  corInicial: string | null;
+}) {
+  const corDaUrl = useSearchParams().get('cor');
+  const cor = cores.find((c) => c.nome === corDaUrl)?.nome ?? corInicial ?? corDeAbertura(cores);
+  const irmas = irmasDoLookNaCor(look, cor);
   if (!look || !irmas.length) return null;
 
   return (
@@ -30,7 +49,7 @@ export function CompleteOLook({ look }: { look: PecaApi['look'] }) {
           {irmas.map((p) => (
             <Link
               key={p.ref}
-              href={`/produto/${p.slug}`}
+              href={hrefDaIrma(p)}
               className="group block min-w-0"
               aria-label={`${p.nome} — parte do look ${look.nome}`}
             >

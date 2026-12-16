@@ -8046,6 +8046,10 @@ model SiteLookPeca {
   /// REF como está em `site_produto` — a vitrine resolve pela família
   /// (normRef/REF-BASE), então a irmã sufixada também encontra o look.
   ref    String   @db.VarChar(20)
+  /// O look vale SÓ NESTA COR da peça (dono, 16/12/2026: saia 820135 + cropped
+  /// 701069 "somente na cor marinho"). Vazio = qualquer cor. Régua em
+  /// `common/look-por-cor.ts`.
+  cor    String?  @db.VarChar(60)
 
   @@unique([lookId, ref])
   @@index([ref])

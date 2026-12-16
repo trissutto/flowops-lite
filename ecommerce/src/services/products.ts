@@ -162,6 +162,13 @@ export interface PecaApi {
        * site cai no comportamento de antes.
        */
       cores?: Array<{ nome: string; imagem: string | null }>;
+      /** A cor em que ESTA peça entra no look. null/ausente = qualquer cor. */
+      cor?: string | null;
+      /**
+       * Só aparece com ESTA cor escolhida na página (16/12/2026). Quem lê é
+       * `irmasDoLookNaCor` — nunca filtre na mão. null/ausente = sempre.
+       */
+      naCor?: string | null;
     }>;
   } | null;
 }

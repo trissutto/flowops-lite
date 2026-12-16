@@ -392,7 +392,13 @@ export default async function ProductPage({ params, searchParams }: { params: Pr
         está literalmente vendo a outra peça na foto que a trouxe aqui.
         Curadoria em /retaguarda/looks; peça sem look não rende bloco.
       */}
-      {peca?.look && <CompleteOLook look={peca.look} />}
+      {peca?.look && (
+        <CompleteOLook
+          look={peca.look}
+          cores={cores}
+          corInicial={achaCorDaUrl(cores, cor)?.nome ?? null}
+        />
+      )}
 
       <DescobrirFeed
         slug={product.slug}

@@ -385,6 +385,18 @@ export class LojaCatalogAdminController {
     return this.svc.adicionarPecaAoLook(id, String(body?.ref || ''));
   }
 
+  /** Em que cor a peça entra no look — `cor` vazia volta pra "qualquer cor". */
+  @Post('looks/:id/pecas/:ref/cor')
+  corNoLook(
+    @Req() req: any,
+    @Param('id') id: string,
+    @Param('ref') ref: string,
+    @Body() body: { cor?: string | null },
+  ) {
+    this.requireAdmin(req);
+    return this.svc.definirCorNoLook(id, ref, body?.cor);
+  }
+
   @Delete('looks/:id/pecas/:ref')
   removerPeca(@Req() req: any, @Param('id') id: string, @Param('ref') ref: string) {
     this.requireAdmin(req);
