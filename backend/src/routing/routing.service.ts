@@ -4,7 +4,7 @@ import { StockService } from '../stock/stock.service';
 import { RoutingEngine } from './routing.engine';
 import { SalesStatsService } from './sales-stats.service';
 import { OrderStatus, PickStatus } from '../common/enums';
-import { ehItemSemEstoque } from '../common/item-sem-estoque';
+import { ehItemSemEstoque, ehPecaRoteavel } from '../common/item-sem-estoque';
 import { pedidoOnlineLiberado } from '../common/prova-pagamento';
 import { diferencaDeTrocaPendente } from '../common/diferenca-troca';
 import { lojasDaRotaPropria } from '../common/rota-propria';
@@ -381,7 +381,12 @@ export class RoutingService {
     const routeItems = (
       opts?.onlyItems && opts.onlyItems.length > 0
         ? opts.onlyItems.map((i) => ({ sku: i.sku, quantity: Math.max(1, Number(i.quantity) || 1) }))
-        : order.items.map((i) => ({ sku: i.sku, quantity: i.quantity }))
+        : // Peça CANCELADA na ficha não se roteia (21/12 — LP-003142): ver
+          // `ehPecaRoteavel`. O filtro é ANTES do map porque o map joga o
+          // `cancelledAt` fora.
+          order.items
+            .filter((i) => ehPecaRoteavel(i as any))
+            .map((i) => ({ sku: i.sku, quantity: i.quantity }))
     ).filter((i) => !ehItemSemEstoque(i));
     const skus = routeItems.map((i) => i.sku);
     const storeCodes = stores.map((s) => s.code);
@@ -1272,7 +1277,9 @@ export class RoutingService {
       // Items das lojas avançadas continuam com assignedStoreId preservado.
       const orphanItems = (
         await this.prisma.orderItem.findMany({
-          where: { orderId, assignedStoreId: null },
+          // Peça cancelada na ficha também fica sem loja — e não volta pra
+          // card nenhum (21/12 — LP-003142).
+          where: { orderId, assignedStoreId: null, cancelledAt: null } as any,
           select: { sku: true, quantity: true },
         })
       ).filter((it) => !ehItemSemEstoque(it)); // FRETE/MANUAL não se separa

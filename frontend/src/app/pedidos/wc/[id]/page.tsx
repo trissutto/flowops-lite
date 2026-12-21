@@ -2274,8 +2274,19 @@ export default function PedidoDetailPage() {
    * um card que listava a mesma peça. O backend passou a cobrir esse caso, mas
    * a tela não pode depender só disso: o card é a fonte que ela já desenha.
    */
+  /**
+   * CARD CANCELADO NÃO SEGURA PEÇA (21/12 — LP-003142). O pedido foi
+   * cancelado inteiro, o card de Piracicaba morreu junto (com o carimbo de
+   * "congelado" ainda nele) e a tabela de ITENS seguia dizendo "PIRACICABA ·
+   * Pedido congelado — aguardando a matriz": ninguém via que o pedido estava
+   * cancelado. Reaberto o pedido, o card morto ainda escondia o botão de
+   * cancelar a peça. Quem responde "onde está a peça" são só os cards vivos.
+   */
+  // `String(...)`: o tipo do card não lista `cancelled`, mas a API devolve.
+  const cardsVivos = liveStatus.filter((r) => String(r.status) !== 'cancelled');
+  const pedidoMorto = ['cancelled', 'refunded'].includes(order.status);
   const cardComAPeca = (li: { id: number | string; sku?: string }) =>
-    liveStatus.find((r) =>
+    cardsVivos.find((r) =>
       (r.items ?? []).some(
         (it) =>
           (it.id && String(it.id) === String(li.id)) ||
@@ -2290,8 +2301,13 @@ export default function PedidoDetailPage() {
     cardDoItem?: (typeof liveStatus)[number] | null,
   ) => {
     if (!p) return null;
+    // Cancelada (a peça, ou o pedido inteiro) vinha VERDE no raio-x — decisão
+    // tomada — e a régua de baixo traduzia verde sem card como "Separada".
+    if (p.estado === 'cancelada') {
+      return { tom: 'warn' as const, texto: pedidoMorto ? 'Pedido cancelado' : 'Peça cancelada — fora do pedido' };
+    }
     const card =
-      liveStatus.find((r) => r.storeCode && r.storeCode === p.storeCode) ?? cardDoItem ?? null;
+      cardsVivos.find((r) => r.storeCode && r.storeCode === p.storeCode) ?? cardDoItem ?? null;
     if (card?.issueReason) {
       return { tom: 'crit' as const, texto: card.issueReasonLabel ?? 'Loja reportou problema' };
     }
@@ -2467,6 +2483,14 @@ export default function PedidoDetailPage() {
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-y-1 text-[12.5px] text-ink-soft [&>*]:border-l [&>*]:border-line [&>*]:px-3 [&>*:first-child]:border-l-0 [&>*:first-child]:pl-0">
+          {/* Pedido morto diz que está morto NO TOPO (21/12 — LP-003142): o
+              aviso só existia lá embaixo, no quadro da separação, e a ficha
+              abria com cara de pedido em andamento. */}
+          {pedidoMorto && (
+            <span className="font-bold uppercase tracking-wide text-crit">
+              Pedido {order.status === 'refunded' ? 'reembolsado' : 'cancelado'}
+            </span>
+          )}
           {(() => {
             const raw = order.pickup?.shippingMethodTitle ?? separation?.shippingMethod ?? null;
             if (!raw) return null;
@@ -3056,6 +3080,8 @@ export default function PedidoDetailPage() {
               // ninguém bipou — depois o estoque já saiu de lá.
               const podeTrocarLoja =
                 !!peca &&
+                // Peça cancelada não tem loja pra escolher.
+                peca.estado !== 'cancelada' &&
                 !['shipped', 'delivered'].includes(
                   (liveStatus.find((r) => r.storeCode === lojaCode) ?? cardItem)?.status ?? 'new',
                 );
@@ -3092,7 +3118,7 @@ export default function PedidoDetailPage() {
                           }
                           disabled={!podeTrocarLoja || sepLoading}
                           className={`rounded-field border px-2 py-1 text-xs font-semibold transition ${
-                            lojaCode || peca.estado === 'nao_roteado'
+                            lojaCode || peca.estado === 'nao_roteado' || peca.estado === 'cancelada'
                               ? 'border-line bg-surface text-ink hover:bg-surface-2'
                               : 'border-crit/40 bg-crit-soft text-crit hover:bg-crit/10'
                           } disabled:cursor-not-allowed disabled:opacity-60`}
@@ -3102,7 +3128,7 @@ export default function PedidoDetailPage() {
                               : peca.onde
                           }
                         >
-                          {lojaNome || lojaCode || 'escolher loja'}
+                          {peca.estado === 'cancelada' ? 'sem loja' : lojaNome || lojaCode || 'escolher loja'}
                           {podeTrocarLoja && <span className="ml-1 text-ink-faint">▾</span>}
                         </button>
                         <span
@@ -3492,24 +3518,24 @@ export default function PedidoDetailPage() {
              via socket 'pick-order:status'. Fonte de verdade única: matriz sempre sabe
              em qual loja o pedido caiu. */}
         {/* Alerta de issue no topo — vermelho forte quando alguma loja reportou problema */}
-        {liveStatus.some((r) => r.issueReason) && (
+        {cardsVivos.some((r) => r.issueReason) && (
           <div className="bg-red-50 border-2 border-red-400 rounded-lg p-3 mb-3">
             <div className="flex items-start gap-2">
               <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
               <div className="flex-1 text-sm">
                 <div className="font-bold text-red-900">
-                  {liveStatus.some(ehCongelado)
+                  {cardsVivos.some(ehCongelado)
                     ? 'Pedido CONGELADO — voltou inteiro pra matriz'
                     : 'Loja reportou problema neste pedido'}
                 </div>
-                {liveStatus.some(ehCongelado) && (
+                {cardsVivos.some(ehCongelado) && (
                   <div className="mt-1 text-xs text-red-700">
                     Uma peça foi reportada e nenhuma loja separa nem posta o resto até você decidir.
                     O que já foi postado segue viagem. Resolva a peça (outra loja, crédito ou
                     reembolso) e depois <b>libere</b> cada card que pode seguir.
                   </div>
                 )}
-                {liveStatus
+                {cardsVivos
                   .filter((r) => r.issueReason)
                   .map((r) => (
                     <div key={r.id} className="mt-1 text-red-800 flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -3533,7 +3559,7 @@ export default function PedidoDetailPage() {
                       )}
                     </div>
                   ))}
-                {liveStatus.some(reportouDeVerdade) && (
+                {cardsVivos.some(reportouDeVerdade) && (
                 <div className="mt-3 flex flex-wrap gap-2">
                   {/* CIRÚRGICO: os dois botões agem SÓ na(s) loja(s) que reportou(aram)
                       problema — as outras lojas do pedido (inclusive as que já

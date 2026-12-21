@@ -15,6 +15,7 @@ import { ehLojaSemSeparacao } from '../common/loja-sem-separacao';
 import { MaisEnviosService } from '../mais-envios/mais-envios.service';
 import { VigilanciaSeparacaoCron } from '../routing/vigilancia-separacao.cron';
 import { voltariaProFluxo, motivoDaRecusa } from '../common/volta-pro-fluxo';
+import { cardsQueTravamATrocaDeEntrega } from '../common/item-sem-estoque';
 import { motivoDeRecusaDoDestrave, notaDoDestrave, podeDestravar } from '../common/destrave-matriz';
 import {
   ehCancelamento,
@@ -1494,7 +1495,9 @@ export class OrdersController {
       throw new BadRequestException(`Pedido já está ${order.status} — não dá pra trocar a entrega`);
     }
     const picks: any[] = order.pickOrders || [];
-    const avancados = picks.filter((p: any) => !['new', 'separating'].includes(p.status));
+    // Card CANCELADO não é peça que saiu (21/12 — LP-003142: pedido cancelado
+    // e reaberto não conseguia virar retirada, "a peça já saiu").
+    const avancados = cardsQueTravamATrocaDeEntrega(picks);
     /**
      * SEDEX ↔ PAC CONTINUA PERMITIDO ATÉ A CAIXA SAIR (24/08/2026).
      *
