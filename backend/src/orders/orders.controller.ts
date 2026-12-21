@@ -3247,7 +3247,9 @@ export class OrdersController {
         orderDateIso: (local.wcDateCreated ?? local.createdAt).toISOString(),
         totalAmount: Number(local.totalAmount ?? 0),
         paymentMethod: meioPagamento,
-        items: (local.items || []).map((li: any) => ({
+        // Peça cancelada na ficha não entra na prévia do "Gerar separação"
+        // (21/12 — LP-003142): senão a matriz confirmava card pra peça devolvida.
+        items: (local.items || []).filter((li: any) => !li.cancelledAt).map((li: any) => ({
           sku: String(li.sku ?? '').trim(),
           quantity: Number(li.quantity ?? 0),
           productName: String(li.productName ?? ''),
