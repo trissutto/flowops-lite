@@ -5,34 +5,49 @@ import { firstValueFrom } from 'rxjs';
 import { DOMParser } from '@xmldom/xmldom';
 import { PrismaService } from '../prisma/prisma.service';
 import { SeparacaoAutomaticaService } from '../routing/separacao-automatica.service';
+import { TransacaoExtrato, casarExtrato, erroDoPagbank, janelaPagbank } from '../common/extrato-pagbank';
 
 /**
  * CONCILIADOR AUTOMÁTICO DE EXTRATO (20/08 — item 2 da Conferência de Vendas).
  *
- * Objetivo: carimbar sozinho o pedido de venda online "sem prova" quando o
- * dinheiro APARECE na conta PagBank — a matriz só olha o que sobrar.
+ * Objetivo: carimbar sozinho o pedido de venda online quando o dinheiro
+ * APARECE na conta PagBank — a matriz só olha o que sobrar.
  *
  * Fonte: API clássica de transações do PagSeguro/PagBank
  * (`ws.pagseguro.uol.com.br/v2/transactions`, email+token, resposta XML) —
  * a mesma credencial que o PagbankService já usa no teste de conexão.
  *
- * ⚠️ LIMITE HONESTO: isso só enxerga o que passa pela CONTA PAGBANK. Se o
- * "PIX recebido" cai em outra conta (chave de outro banco), este cron não
- * acha nada — e o log diz claramente quantas transações a API devolveu, pra
- * ninguém confundir "não achou" com "não olhou".
+ * ⚠️ LIMITE HONESTO (medido em 21/12/2026): esta API lista VENDAS da conta —
+ * cobranças do Flow (com `reference`) e cartão de maquininha/link de fora
+ * (sem `reference`). PIX recebido direto pela CHAVE não aparece aqui: o
+ * pedido pago assim continua na conferência humana. O log diz quantas
+ * transações a API devolveu, pra ninguém confundir "não achou" com "não olhou".
  *
- * Regra de casamento CONSERVADORA (dinheiro não admite chute):
+ * Regra de casamento (`common/extrato-pagbank.ts`, com spec):
  *   - transação PAGA (status 3/4) com valor IGUAL (±R$ 0,01) ao pedido;
  *   - data entre 12h antes e 48h depois da criação do pedido;
- *   - casamento 1:1 SEM ambiguidade — 2 pedidos com o mesmo valor na mesma
- *     janela = ninguém é carimbado (fica pra conferência humana).
+ *   - transação da PRÓPRIA venda (a `reference` começa pelo saleId) = carimba;
+ *   - transação de OUTRA venda do Flow NUNCA prova pedido nenhum;
+ *   - transação SEM DONO de mesmo valor é coincidência possível (a conta é
+ *     uma só pra todas as lojas): NÃO carimba, só avisa no log. Quem quiser
+ *     que carimbe liga `CONFERENCIA_EXTRATO_SEM_DONO=1` — carimbo libera a
+ *     separação automática, então é decisão do dono, não default.
+ *
+ * 🚨 Ficou de 20/08 a 21/12/2026 sem conferir um pedido sequer: mandava a data
+ * em UTC e o PagBank recusava todo ciclo (400 `13009`). Ver o cabeçalho do
+ * `extrato-pagbank.ts`.
  *
  * Kill-switch: `CONFERENCIA_EXTRATO=0`.
  */
+
+/** Teto de páginas (100 transações cada). 7 dias de dezembro = 6 páginas. */
+const TETO_PAGINAS = 30;
+
 @Injectable()
 export class ConferenciaExtratoService {
   private readonly logger = new Logger(ConferenciaExtratoService.name);
   private ultimoErro: string | null = null;
+  private ultimoSemDono = '';
 
   constructor(
     private readonly prisma: PrismaService,
@@ -42,6 +57,11 @@ export class ConferenciaExtratoService {
 
   private ligado(): boolean {
     return String(process.env.CONFERENCIA_EXTRATO ?? '').trim() !== '0';
+  }
+
+  /** Transação sem dono, casada só por valor, também carimba? Default NÃO. */
+  private aceitaSemDono(): boolean {
+    return String(process.env.CONFERENCIA_EXTRATO_SEM_DONO ?? '').trim() === '1';
   }
 
   @Cron('*/30 * * * *', { name: 'conferencia-extrato' })
@@ -58,7 +78,7 @@ export class ConferenciaExtratoService {
           wcDateCreated: { gte: desde },
         },
         select: {
-          id: true, wcOrderNumber: true, totalAmount: true, wcDateCreated: true,
+          id: true, wcOrderNumber: true, totalAmount: true, wcDateCreated: true, checkoutInfo: true,
         },
       });
       if (!candidatos.length) return;
@@ -73,58 +93,69 @@ export class ConferenciaExtratoService {
         return;
       }
 
-      // Casamento 1:1 sem ambiguidade.
-      const usadaPorTx = new Map<string, any[]>(); // txCode -> pedidos que casam
-      const matchPorPedido = new Map<string, any[]>(); // orderId -> txs que casam
-      for (const o of candidatos) {
-        const total = Number(o.totalAmount) || 0;
-        if (total <= 0) continue;
-        const criado = new Date(o.wcDateCreated).getTime();
-        for (const tx of txs) {
-          if (Math.abs(tx.valor - total) > 0.01) continue;
-          const t = tx.data.getTime();
-          if (t < criado - 12 * 3600 * 1000 || t > criado + 48 * 3600 * 1000) continue;
-          (matchPorPedido.get(o.id) ?? matchPorPedido.set(o.id, []).get(o.id))!.push(tx);
-          (usadaPorTx.get(tx.code) ?? usadaPorTx.set(tx.code, []).get(tx.code))!.push(o);
-        }
-      }
+      const pedidos = candidatos.map((o) => ({
+        id: String(o.id),
+        total: Number(o.totalAmount) || 0,
+        criadoEm: new Date(o.wcDateCreated),
+        saleId: this.saleIdDoPedido(o.checkoutInfo),
+        numero: String(o.wcOrderNumber ?? o.id),
+      }));
+      const casamentos = casarExtrato(pedidos, txs);
+      const aceitaSemDono = this.aceitaSemDono();
 
       let carimbados = 0;
-      for (const o of candidatos) {
-        const matches = matchPorPedido.get(o.id) || [];
-        if (matches.length !== 1) continue; // 0 = nada; 2+ = ambíguo
-        const tx = matches[0];
-        if ((usadaPorTx.get(tx.code) || []).length !== 1) continue; // tx disputada
+      const semDono: string[] = [];
+      for (const { pedido, tx, dono } of casamentos) {
+        if (dono === 'sem-dono' && !aceitaSemDono) {
+          semDono.push(`${pedido.numero} (R$ ${tx.valor.toFixed(2)}, transação ${tx.code})`);
+          continue;
+        }
         await (this.prisma as any).order.update({
-          where: { id: o.id },
+          where: { id: pedido.id },
           data: {
             vendaConferidaEm: new Date(),
             vendaConferidaPor: 'extrato PagBank (auto)',
           },
         });
+        const origem =
+          dono === 'propria'
+            ? 'cobrança desta própria venda'
+            : 'transação sem referência do Flow, casada por valor';
         await (this.prisma as any).orderHistory
           .create({
             data: {
-              orderId: o.id,
+              orderId: pedido.id,
               note:
                 `Pagamento CONFERIDO automaticamente no extrato PagBank: transação ${tx.code} ` +
-                `de R$ ${tx.valor.toFixed(2)} em ${tx.data.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}.`,
+                `de R$ ${tx.valor.toFixed(2)} em ${tx.data.toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })} ` +
+                `(${origem}).`,
             },
           })
           .catch(() => null);
         carimbados++;
-        this.separacaoAutomatica.disparar(o.id, 'conferencia-extrato');
-        this.logger.log(`[extrato] ${o.wcOrderNumber} conferido pela transação ${tx.code} (R$ ${tx.valor.toFixed(2)})`);
+        this.separacaoAutomatica.disparar(pedido.id, 'conferencia-extrato');
+        this.logger.log(`[extrato] ${pedido.numero} conferido pela transação ${tx.code} (R$ ${tx.valor.toFixed(2)}, ${origem})`);
       }
       if (carimbados) this.logger.log(`[extrato] ciclo: ${carimbados} pedido(s) conferido(s) automaticamente`);
+      this.avisarSemDono(semDono);
       this.ultimoErro = null;
     } catch (e: any) {
       this.avisarUmaVez(`ciclo falhou: ${e?.message || e}`);
     }
   }
 
+  /** `pdvSaleId` do checkoutInfo — a venda do PDV que gerou o pedido. */
+  private saleIdDoPedido(checkoutInfo: unknown): string | null {
+    try {
+      const id = JSON.parse(String(checkoutInfo || '{}'))?.pdvSaleId;
+      return id ? String(id) : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Transações PAGAS (status 3/4) da janela. null = erro (já logado). */
-  private async buscarTransacoesPagas(desde: Date): Promise<Array<{ code: string; valor: number; data: Date }> | null> {
+  private async buscarTransacoesPagas(desde: Date): Promise<TransacaoExtrato[] | null> {
     const cfg: any = await (this.prisma as any).pagbankConfig.findFirst().catch(() => null);
     const email = String(cfg?.email || '').trim();
     const token = String(cfg?.bearerToken || '').trim();
@@ -132,17 +163,15 @@ export class ConferenciaExtratoService {
       this.avisarUmaVez('sem email/token do PagBank na config — conciliador parado');
       return null;
     }
-    const fmt = (d: Date) => d.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
-    const out: Array<{ code: string; valor: number; data: Date }> = [];
+    // A janela é calculada UMA vez: paginar com a data final andando embaralha as páginas.
+    const { initialDate, finalDate } = janelaPagbank(desde);
+    const out: TransacaoExtrato[] = [];
     try {
-      let page = 1;
-      // Teto de 10 páginas (1000 transações) por ciclo — mais que isso não é
-      // conciliação, é dump.
-      for (; page <= 10; page++) {
+      for (let page = 1; ; page++) {
         const url =
           `https://ws.pagseguro.uol.com.br/v2/transactions` +
           `?email=${encodeURIComponent(email)}&token=${encodeURIComponent(token)}` +
-          `&initialDate=${fmt(desde)}&finalDate=${fmt(new Date())}` +
+          `&initialDate=${initialDate}&finalDate=${finalDate}` +
           `&maxPageResults=100&page=${page}`;
         const r = await firstValueFrom(
           this.http.get(url, { timeout: 20000, responseType: 'text' as any }),
@@ -161,24 +190,44 @@ export class ConferenciaExtratoService {
           const data = new Date(pega('date'));
           const code = pega('code');
           if (!code || !Number.isFinite(valor) || isNaN(data.getTime())) continue;
-          out.push({ code, valor, data });
+          out.push({ code, valor, data, reference: pega('reference') || null });
         }
         const totalPages = Number(
           doc.getElementsByTagName('totalPages').item(0)?.textContent || '1',
         );
+        if (totalPages > TETO_PAGINAS) {
+          // Lista incompleta esconde ambiguidade: melhor não conferir nada neste ciclo.
+          this.avisarUmaVez(
+            `a janela de 7 dias tem ${totalPages} páginas de transações (teto ${TETO_PAGINAS}) — ` +
+              `ciclo abortado pra não casar com lista incompleta; subir TETO_PAGINAS`,
+          );
+          return null;
+        }
         if (page >= totalPages) break;
       }
       this.logger.log(`[extrato] PagBank devolveu ${out.length} transação(ões) paga(s) na janela de 7 dias`);
       return out;
     } catch (e: any) {
       const st = e?.response?.status;
+      const detalhe = erroDoPagbank(e?.response?.data) || e?.message || String(e);
       this.avisarUmaVez(
-        `API de transações respondeu ${st ?? 'erro de rede'} (${e?.message || e}) — ` +
-          `se for 401/403, o token da config não vale pra API clássica: precisamos saber ` +
-          `qual conta recebe os PIX manuais`,
+        `API de transações respondeu ${st ?? 'erro de rede'} (${detalhe}) — ` +
+          `se for 401/403, o token da config não vale pra API clássica`,
       );
       return null;
     }
+  }
+
+  /** Pedido com transação sem dono de mesmo valor: avisa quando a lista MUDA. */
+  private avisarSemDono(lista: string[]): void {
+    const chave = lista.join(' | ');
+    if (chave === this.ultimoSemDono) return;
+    this.ultimoSemDono = chave;
+    if (!lista.length) return;
+    this.logger.warn(
+      `[extrato] ${lista.length} pedido(s) com transação SEM DONO de mesmo valor — NÃO carimbado(s), ` +
+        `fica(m) pra conferência humana (CONFERENCIA_EXTRATO_SEM_DONO=1 carimba): ${chave}`,
+    );
   }
 
   /** Loga cada motivo de erro UMA vez (cron de 30min não pode virar spam). */
