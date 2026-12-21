@@ -1979,8 +1979,16 @@ export default function PedidoDetailPage() {
     const msg = swapTarget
       ? `Trocar ${swapTarget.fromStoreCode} por ${pickedName} (${pickedCode})?\n\n` +
         `SÓ as peças que estavam com ${swapTarget.fromStoreCode} mudam de loja — ` +
-        `as outras lojas deste pedido NÃO são tocadas. Se ${pickedCode} não ` +
-        `tiver estoque, nada muda.`
+        `as outras lojas deste pedido NÃO são tocadas.\n\n` +
+        // O texto antigo prometia "se não tiver estoque, nada muda" — e o
+        // caminho `forceStoreCode` cria o card de qualquer jeito, depois de
+        // já ter apagado o da loja de origem.
+        `O card nasce em ${pickedCode} mesmo que ela não tenha a peça — ` +
+        `confira a cobertura na lista antes.` +
+        (['separated', 'ready'].includes(swapTarget.fromStatus)
+          ? `\n\n${swapTarget.fromStoreCode} já bipou: as peças voltam pro estoque ` +
+            `dela agora. Avise a loja pra devolver as peças pra arara.`
+          : '')
       // O caminho `forceStoreCode` do backend cria o card com TODAS as peças
       // mesmo sem estoque (bypassa o routing). O texto antigo dizia que o
       // pedido "fica pending" se faltasse estoque — e era justo nessa hora
@@ -2011,6 +2019,7 @@ export default function PedidoDetailPage() {
         reason?: string;
         message?: string;
         pickOrders?: Array<{ id: string; storeCode: string; storeName: string }>;
+        estorno?: { pecas: number; escopo: string };
       }>(`/orders/wc/${wcId}/recalculate-separation`, {
         method: 'POST',
         body: JSON.stringify(body),
@@ -2028,8 +2037,19 @@ export default function PedidoDetailPage() {
       const acao = swapTarget
         ? `${swapTarget.fromStoreCode} trocada por ${pickedCode}`
         : `Pedido reatribuído pra ${pickedName} (${pickedCode})`;
-      setFlash(`✓ ${acao}.`);
-      setTimeout(() => setFlash(null), 5000);
+      // Card que a loja já tinha bipado: a tela diz o que VOLTOU pro estoque
+      // — e grita se não voltou nada, em vez de deixar supor que voltou.
+      const tinhaBipe = !!swapTarget && ['separated', 'ready'].includes(swapTarget.fromStatus);
+      const voltou = res.estorno?.pecas ?? null;
+      const sobreEstoque = !swapTarget || voltou === null
+        ? ''
+        : voltou > 0
+          ? ` ${voltou} peça(s) voltaram pro estoque de ${swapTarget.fromStoreCode} — avise a loja pra devolver pra arara.`
+          : tinhaBipe
+            ? ` ⚠ NENHUMA peça voltou pro estoque de ${swapTarget.fromStoreCode} — confira o saldo dela na Consulta.`
+            : '';
+      setFlash(`✓ ${acao}.${sobreEstoque}`);
+      setTimeout(() => setFlash(null), sobreEstoque ? 15000 : 5000);
 
       api<typeof liveStatus>(`/pick-orders/by-wc/${wcId}`)
         .then((data) => setLiveStatus(Array.isArray(data) ? data : []))
@@ -3827,7 +3847,15 @@ export default function PedidoDetailPage() {
             const flash = !!liveStatusFlash[r.id];
             const st = printState[r.id] ?? 'idle';
             const err = printError[r.id];
-            const canSwap = ['new', 'separating'].includes(r.status);
+            // BIPOU E NÃO POSTOU TAMBÉM TROCA (21/12 — LP-003160). O botão só
+            // abria em new/separating, e o card `separated` ficava sem saída:
+            // a loja não reporta mais, o "mover peça" recusa ("já bipou — use
+            // ↔ Trocar loja, esse caminho estorna") e o ↔ Trocar loja estava
+            // apagado. O backend (`swapSinglePickOrder`) sempre soube: estorna
+            // o bipe, devolve a peça à loja e re-roteia. Postado continua fora
+            // — ali tem rastreio e nota no meio.
+            const jaBipouSemPostar = ['separated', 'ready'].includes(r.status);
+            const canSwap = ['new', 'separating'].includes(r.status) || jaBipouSemPostar;
 
             return (
               <div
@@ -4043,9 +4071,11 @@ export default function PedidoDetailPage() {
                       disabled={sepLoading || !canSwap}
                       className="rounded-field border border-line bg-surface px-2 py-1 text-[11.5px] font-semibold text-ink hover:bg-surface-2 disabled:cursor-not-allowed disabled:text-ink-faint"
                       title={
-                        canSwap
-                          ? `Escolher outra loja no lugar de ${r.storeCode}. Só funciona se a loja ainda não bipou.`
-                          : `Já passou de "separando" (status: ${r.status}). Não dá pra trocar sem perder trabalho da loja.`
+                        !canSwap
+                          ? `Card já postado (status: ${r.status}). Se a caixa ainda está na loja, volte o card em "⇄ Status" antes de trocar.`
+                          : jaBipouSemPostar
+                            ? `Escolher outra loja no lugar de ${r.storeCode}. Ela já bipou: as peças voltam pro estoque dela na hora — avise a loja pra devolver as peças pra arara.`
+                            : `Escolher outra loja no lugar de ${r.storeCode}.`
                       }
                     >
                       ↔ Trocar loja
@@ -5314,6 +5344,8 @@ export default function PedidoDetailPage() {
                       Outras lojas do pedido NÃO são afetadas. Status atual: <b>{swapTarget.fromStatus}</b>.
                       {['shipped', 'delivered'].includes(swapTarget.fromStatus) &&
                         ' ⚠️ Loja já enviou — o estoque dela será estornado automaticamente.'}
+                      {['separated', 'ready'].includes(swapTarget.fromStatus) &&
+                        ` ⚠️ ${swapTarget.fromStoreName || swapTarget.fromStoreCode} já bipou — as peças voltam pro estoque dela na hora. Avise a loja pra devolver as peças pra arara.`}
                     </p>
                   </>
                 ) : (

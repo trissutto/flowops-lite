@@ -1623,6 +1623,7 @@ export class RoutingService {
         oldStoreCode,
         forcedStoreCode: forcedStore.code,
         itemsReassigned: itemsAssigned.length,
+        estorno: estornoBipes,
         pickOrders: newPickOrders.map((p) => ({
           id: p.id,
           status: p.status,
@@ -1653,6 +1654,7 @@ export class RoutingService {
         missing: preview.missing,
         oldStoreCode,
         excludedStoreCodes: excludeStoreCodes,
+        estorno: estornoBipes,
       };
     }
 
@@ -1677,6 +1679,9 @@ export class RoutingService {
       oldStoreCode,
       excludedStoreCodes: excludeStoreCodes,
       itemsReassigned: itemsAssigned.length,
+      /** O que VOLTOU pro estoque da loja antiga (21/12 — LP-003160): a tela
+       *  repete o número em vez de supor — card bipado que devolve 0 é aviso. */
+      estorno: estornoBipes,
       pickOrders: newPickOrders.map((p) => ({
         id: p.id,
         status: p.status,
