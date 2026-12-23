@@ -18,6 +18,7 @@ import {
   Store as StoreIcon, AlertCircle, CheckCircle2, ShoppingCart, TrendingDown, Wallet,
 } from 'lucide-react';
 import { api } from '@/lib/api';
+import { ehLojaCanal } from '@/lib/loja-canal';
 
 interface PaymentBreakdown {
   method: string;
@@ -856,6 +857,7 @@ function ProdutosVendidosContent() {
           sale={gerarPedido.sale}
           storeCode={gerarPedido.storeCode}
           precisaEndereco={gerarPedido.precisaEndereco}
+          stores={stores}
           onClose={() => setGerarPedido(null)}
           onConfirm={(body) => enviarGerarPedido(gerarPedido.saleId, body)}
         />
@@ -1090,15 +1092,50 @@ const ENTREGA_LABEL: Record<string, string> = {
  * motoboy/retirada e a loja que atende) continua valendo.
  */
 function GerarPedidoOnlineModal({
-  saleLabel, sale, storeCode, precisaEndereco, onClose, onConfirm,
+  saleLabel, sale, storeCode, precisaEndereco, stores, onClose, onConfirm,
 }: {
   saleLabel: string;
   sale: any;
   storeCode: string | null;
   precisaEndereco: boolean;
+  stores: StoreOption[];
   onClose: () => void;
   onConfirm: (body: Record<string, any>) => Promise<boolean>;
 }) {
+  /**
+   * EM QUAL LOJA A CLIENTE RETIRA (23/12/2026, LP-003020). O select só dizia
+   * "retira na loja vendedora" — e a venda que mais cai aqui é a da loja SITE,
+   * que não tem balcão: o pedido nasceria "retira na loja 13" e loja nenhuma
+   * o enxergaria como seu. Na loja-canal a escolha é obrigatória (o backend
+   * recusa sem ela); nas outras o padrão continua sendo a vendedora.
+   *
+   * A lista vem de `lojas-entrega` (a mesma do caixa): já exclui a loja-canal
+   * e diz o que cada loja TEM das peças. Se ela falhar, cai na lista de lojas
+   * da tela — escolher às cegas é melhor do que não conseguir resgatar.
+   */
+  const canal = ehLojaCanal(sale?.storeCode || storeCode);
+  const [lojaRetirada, setLojaRetirada] = useState<string>(sale?.entregaStoreCode || '');
+  const [cobertura, setCobertura] = useState<Array<{
+    code: string; name: string; cobertas?: number; total?: number; temTudo?: boolean; ehVendedora?: boolean;
+  }> | null>(null);
+  useEffect(() => {
+    if (!precisaEndereco || !sale?.id) return;
+    let off = false;
+    api<any>(`/pdv/sales/${sale.id}/lojas-entrega`)
+      .then((r) => { if (!off && Array.isArray(r?.lojas)) setCobertura(r.lojas); })
+      .catch(() => {});
+    return () => { off = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const lojasRetirada = (cobertura
+    ?? stores.map((s) => ({ code: s.code, name: s.name } as { code: string; name: string; cobertas?: number; total?: number; temTudo?: boolean; ehVendedora?: boolean })))
+    .filter((l) => !ehLojaCanal(l.code));
+  const rotuloLoja = (l: { code: string; name: string; cobertas?: number; total?: number; temTudo?: boolean }) => {
+    const nome = `${l.code} · ${l.name}`;
+    if (!cobertura || !l.total) return nome;
+    if (l.temTudo) return `${nome} — tem ${l.total > 1 ? 'todas as peças' : 'a peça'}`;
+    return l.cobertas ? `${nome} — tem ${l.cobertas} de ${l.total}` : `${nome} — não tem a peça (vai de outra loja)`;
+  };
+
   const itens: any[] = Array.isArray(sale?.items) ? sale.items : [];
   const pecas = itens.filter((it) => !linhaNaoEhPeca(it));
   const frete = itens
@@ -1180,7 +1217,9 @@ function GerarPedidoOnlineModal({
 
   const retirada = f.entregaTipo === 'retirada';
   const cepOk = String(f.cep).replace(/\D/g, '').length === 8;
-  const enderecoOk = !precisaEndereco || retirada || (cepOk && f.endereco && f.cidade && f.uf);
+  // Retirada: sem endereço, mas na loja-canal precisa da loja onde ela busca.
+  const enderecoOk = !precisaEndereco
+    || (retirada ? (!canal || !!lojaRetirada) : (cepOk && f.endereco && f.cidade && f.uf));
   const pode = pecasNoPedido > 0 && enderecoOk;
   const campo = 'w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-teal-500';
   const cepDaVenda = String(sale?.customerCep || '').replace(/\D/g, '');
@@ -1275,9 +1314,27 @@ function GerarPedidoOnlineModal({
               <select {...set('entregaTipo')} className={campo}>
                 <option value="sedex">⚡ SEDEX</option>
                 <option value="pac">📦 PAC</option>
-                <option value="retirada">🏬 Retira na loja vendedora</option>
+                <option value="retirada">{canal ? '🏬 Retira numa loja' : '🏬 Retira na loja'}</option>
               </select>
             </div>
+            {retirada && (
+              <div>
+                <label className="text-[11px] uppercase tracking-wide text-slate-400">Em qual loja a cliente retira</label>
+                <select value={lojaRetirada} onChange={(e) => setLojaRetirada(e.target.value)} className={campo}>
+                  <option value="">{canal ? 'Escolha a loja…' : `Na loja vendedora (${storeCode || '-'})`}</option>
+                  {lojasRetirada
+                    .filter((l) => canal || !l.ehVendedora)
+                    .map((l) => (
+                      <option key={l.code} value={l.code}>{rotuloLoja(l)}</option>
+                    ))}
+                </select>
+                {canal && (
+                  <div className="mt-1 text-[10px] leading-tight text-slate-500">
+                    A loja SITE não tem balcão — o card do pedido nasce na loja escolhida.
+                  </div>
+                )}
+              </div>
+            )}
             <div>
               <label className="text-[11px] uppercase tracking-wide text-slate-400">Nome da destinatária</label>
               <input {...set('nome')} className={campo} />
@@ -1331,7 +1388,11 @@ function GerarPedidoOnlineModal({
               const body: Record<string, any> = {};
               // Endereço só vai quando a venda não tinha — senão o que o caixa
               // escolheu (inclusive motoboy, que o select daqui não oferece) ficaria pra trás.
-              if (precisaEndereco) Object.assign(body, { ...f, uf: String(f.uf).toUpperCase() });
+              if (precisaEndereco) {
+                Object.assign(body, { ...f, uf: String(f.uf).toUpperCase() });
+                // Loja de retirada: vazio = "na vendedora" (o backend zera o campo).
+                if (retirada) body.entregaStoreCode = lojaRetirada || null;
+              }
               if (parcial) body.itemIds = escolhidas.map((it) => String(it.id));
               const ok = await onConfirm(body);
               if (!ok) setSalvando(false);

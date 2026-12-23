@@ -434,12 +434,23 @@ export async function POST(req: Request): Promise<NextResponse<CreateOrderResult
 
   const total = round2(subtotal - discount - descontoPix - promotionDiscount + shippingPrice);
   if (total <= 0) {
+    /**
+     * VALE QUE COBRE O PEDIDO INTEIRO (23/12/2026, LP-003020). Vale-troca de
+     * R$ 139,90 numa peça de R$ 139,90 com retirada em loja = total R$ 0, e o
+     * checkout só sabe fechar com PIX ou cartão. A cliente lia "revise a
+     * sacola" — não havia nada pra revisar, e ela tentava de novo até desistir.
+     * A frase agora diz o que aconteceu e o que resolve. O `field` é outro de
+     * propósito: com `total` a tela troca a frase do servidor pela genérica.
+     */
+    const valeCobreTudo = discount > 0;
     return NextResponse.json(
       {
         ok: false,
-        error: 'Algo não fechou no total do pedido. Revise a sacola e tente novamente.',
+        error: valeCobreTudo
+          ? 'Seu vale cobre o pedido inteiro, e o site ainda não fecha compra sem valor a pagar. Chame a gente no WhatsApp que finalizamos o pedido para você com o mesmo vale.'
+          : 'Algo não fechou no total do pedido. Revise a sacola e tente novamente.',
         code: 'validation_error',
-        field: 'total',
+        field: valeCobreTudo ? 'vale_cobre_tudo' : 'total',
       },
       { status: 400 },
     );

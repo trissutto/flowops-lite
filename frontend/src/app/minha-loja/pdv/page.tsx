@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { api, isTrainingMode } from '@/lib/api';
 import { abrirWhatsApp } from '@/lib/whatsapp';
+import { ehLojaCanal } from '@/lib/loja-canal';
 import {
   type DadosClienteOnline,
   checarDadosClienteOnline,
@@ -5897,6 +5898,9 @@ function PaymentModal({
   const temAbatimento = jaPago > 0.005 && restante > 0.005;
   const soValeTroca = payments.length > 0 && payments.every((p) => p.method === 'vale_troca');
   const abatimentoLabel = soValeTroca ? 'Vale-troca' : 'Já pago';
+  // No "Confere o total?" o vale aparece também quando cobriu TUDO (23/12):
+  // sem a linha, a tela mostrava o total cheio em verde como se fosse cobrar.
+  const abatimentoNoTotal = temAbatimento || (soValeTroca && jaPago > 0.005);
   // Auto-seleciona quando filtro tem só 1 método (PIX, crediario) OU quando
   // veio um presetMethod dos atalhos rápidos (MASTERCARD/VISANET/REDESHOP/...).
   const initialSelected = presetMethod
@@ -6131,6 +6135,12 @@ function PaymentModal({
   const finalizandoLastroRef = useRef(false);
   const finalizarComLastro = async () => {
     if (finalizandoLastroRef.current) return;
+    // LOJA SITE + vale-troca cobrindo tudo: não fecha sem a entrega (ver
+    // `faltaEntregaCanal`). Botão, Enter e auto-finalize passam por aqui.
+    if (faltaEntregaCanal) {
+      abrirEntregaDoVale();
+      return;
+    }
     if (ehVendaADistancia()) {
       finalizandoLastroRef.current = true;
       try {
@@ -6408,6 +6418,51 @@ function PaymentModal({
   // (quem sai de moto). '' = esta loja. A loja-canal SITE fecha venda pra
   // cliente de qualquer cidade: quem atende quase nunca é quem vendeu.
   const [entregaStoreCode, setEntregaStoreCode] = useState<string>('');
+  /**
+   * LOJA SITE NÃO TEM BALCÃO (23/12/2026, pedido LP-003020).
+   *
+   * A venda ficou 100% paga só com vale-troca na loja-canal e ninguém escolheu
+   * a entrega. O caixa fechava sozinho (auto-finalize de 250ms) como troca de
+   * balcão: vale gasto, estoque baixado numa loja sem arara e NENHUM pedido
+   * pra loja separar — a cliente ficou sem vale e sem peça. Com o total já
+   * pago as formas de pagamento somem da tela, então "Venda Online" (o único
+   * caminho que pergunta a entrega) nem aparecia pra ser clicado.
+   *
+   * Agora a tela pergunta em vez de fechar: abre o roteiro de entrega da venda
+   * online, e o "Confere o total?" fecha direto quando não sobra nada a cobrar
+   * (retirada). Se o frete entrar (PAC/SEDEX/motoboy), o roteiro segue pra
+   * cobrança da diferença como em qualquer troca online. O servidor recusa o
+   * fechamento do mesmo jeito (`motivoLojaCanalSemEntrega`) — a tela só chega
+   * antes, com a pergunta no lugar do erro.
+   *
+   * Espera a venda chegar do servidor (`saleCarregada`): venda retomada com a
+   * entrega já gravada não pode ser perguntada de novo.
+   */
+  const faltaEntregaCanal =
+    saleCarregada && pago100 && soValeTroca && !entregaTipo && ehLojaCanal(storeCode);
+  /**
+   * O roteiro de entrega foi aberto POR CAUSA do vale nesta abertura do modal.
+   * Daí em diante o auto-finalize fica desligado: assim que ela clica RETIRA
+   * NA LOJA a entrega deixa de "faltar", e sem esta marca o caixa fecharia em
+   * 250ms com ela ainda escolhendo a loja. Quem fecha é o "Confere o total?"
+   * (ou o botão do rodapé) — sempre um clique dela.
+   */
+  const entregaDoValeAbertaRef = useRef(false);
+  const abrirEntregaDoVale = () => {
+    entregaDoValeAbertaRef.current = true;
+    fluxoOnlineIniciadoRef.current = true;
+    setSelected('venda_online');
+    setEtapaOnline('frete_tipo');
+  };
+  // Pergunta sozinha, UMA vez — é o que ocupa o lugar do auto-finalize. Se ela
+  // voltar do passo 1, o botão do rodapé ("Escolher a entrega") reabre.
+  const entregaDoValePerguntadaRef = useRef(false);
+  useEffect(() => {
+    if (!faltaEntregaCanal || entregaDoValePerguntadaRef.current) return;
+    entregaDoValePerguntadaRef.current = true;
+    abrirEntregaDoVale();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [faltaEntregaCanal]);
   /**
    * AS PEÇAS JÁ ESTÃO NA LOJA? (26/08) — só quando o motoboy sai DAQUI.
    *
@@ -7854,6 +7909,8 @@ function PaymentModal({
       // Enter finaliza ou adiciona pagamento
       if (e.key === 'Enter' && !isTyping) {
         e.preventDefault();
+        // Roteiro de entrega do vale aberto: Enter não fecha a venda por trás dele.
+        if (etapaOnline && entregaDoValeAbertaRef.current) return;
         if (pago100 && !finalizing) {
           void finalizarComLastro();
         } else if (selected && !addingPayment && valorParcial && (!needsBandeira || bandeira)) {
@@ -7872,7 +7929,7 @@ function PaymentModal({
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pago100, finalizing, selected, addingPayment, valorParcial, needsBandeira, bandeira]);
+  }, [pago100, finalizing, selected, addingPayment, valorParcial, needsBandeira, bandeira, faltaEntregaCanal, etapaOnline]);
 
   // Auto-finaliza quando ficou 100% pago + forma única + não-crediário.
   // (Crediário tem fluxo extra de impressão de promissória/carnê — vendedora
@@ -7883,6 +7940,12 @@ function PaymentModal({
     if (autoFinalizeRef.current) return;
     if (!pago100) return;
     if (finalizing || addingPayment) return;
+    // LOJA SITE (23/12): espera a venda chegar do servidor — é dela que sai a
+    // entrega já gravada, e sem isso o caixa fecharia antes de a tela saber se
+    // falta. Só na loja-canal: nas outras o auto-finalize segue como sempre.
+    if (ehLojaCanal(storeCode) && !saleCarregada) return;
+    if (faltaEntregaCanal) return; // a tela pergunta a entrega em vez de fechar
+    if (entregaDoValeAbertaRef.current) return; // quem fecha é o roteiro de entrega
     if (payments.length !== 1) return; // só auto-finaliza forma única
     const m = String(payments[0].method || '').toLowerCase();
     if (m === 'crediario') return; // crediário precisa imprimir promissória/carnê
@@ -7892,7 +7955,7 @@ function PaymentModal({
     }, 250);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pago100, finalizing, addingPayment, payments.length]);
+  }, [pago100, finalizing, addingPayment, payments.length, saleCarregada, faltaEntregaCanal]);
 
   const recebidoNum = Number((recebido || '0').replace(/\./g, '').replace(',', '.'));
   // BUG FIX: troco é sobre `restante` (o que falta cobrar), NÃO `total`.
@@ -8362,10 +8425,10 @@ function PaymentModal({
                   <span className="tabular-nums">{brl(freteAplicado)}</span>
                 </div>
                 <div className="mt-1 flex items-center justify-between border-t border-slate-700 pt-2">
-                  <span className={temAbatimento ? 'text-sm font-bold text-slate-300' : 'text-base font-black'}>TOTAL</span>
+                  <span className={abatimentoNoTotal ? 'text-sm font-bold text-slate-300' : 'text-base font-black'}>TOTAL</span>
                   <span
                     className={`font-black tabular-nums ${
-                      temAbatimento ? 'text-lg text-slate-300' : 'text-2xl text-emerald-400'
+                      abatimentoNoTotal ? 'text-lg text-slate-300' : 'text-2xl text-emerald-400'
                     }`}
                   >
                     {brl(totalVivo)}
@@ -8376,7 +8439,7 @@ function PaymentModal({
                     confirmava R$ 279,60 e cobrava R$ 139,80. O número grande
                     passa a ser o que vai ser COBRADO — é esse que tem que
                     bater com o PIX/link e com o Finalizar. */}
-                {temAbatimento && (
+                {abatimentoNoTotal && (
                   <>
                     <div className="flex items-center justify-between py-1 text-sm text-emerald-300">
                       <span>{abatimentoLabel}</span>
@@ -8399,14 +8462,26 @@ function PaymentModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setEtapaOnline('pagamento')}
+                  onClick={() => {
+                    // NADA A COBRAR (23/12): o vale-troca cobriu peças + frete.
+                    // O passo "como a cliente vai pagar" não tem o que
+                    // perguntar — fecha daqui, com a entrega já gravada.
+                    if (pago100) {
+                      setEtapaOnline(null);
+                      void finalizarComLastro();
+                      return;
+                    }
+                    setEtapaOnline('pagamento');
+                  }}
                   className="flex-1 rounded-xl bg-emerald-600 py-3 text-base font-black text-white shadow hover:bg-emerald-700"
                 >
-                  SIM, CONFIRMA
+                  {pago100 ? 'SIM, FECHAR A VENDA' : 'SIM, CONFIRMA'}
                 </button>
               </div>
               <p className="mt-2 text-center text-[10px] text-slate-400">
-                Depois de confirmar você escolhe como a cliente vai pagar.
+                {pago100
+                  ? 'O vale-troca cobre tudo — confirmar fecha a venda e gera o pedido pra loja separar.'
+                  : 'Depois de confirmar você escolhe como a cliente vai pagar.'}
               </p>
             </div>
           )}
@@ -10142,6 +10217,11 @@ function PaymentModal({
           })()}
 
           {/* Botão "Finalizar venda" — quando pago = total */}
+          {pago100 && faltaEntregaCanal && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-center text-xs font-bold leading-snug text-amber-900">
+              Loja SITE não tem balcão: escolha como a peça chega na cliente pra o pedido nascer e uma loja separar.
+            </p>
+          )}
           {pago100 && (
             <button
               onClick={() => {
@@ -10155,7 +10235,7 @@ function PaymentModal({
               }`}
             >
               {finalizing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-5 h-5" />}
-              {finalizing ? 'Finalizando...' : 'Finalizar venda'}
+              {finalizing ? 'Finalizando...' : faltaEntregaCanal ? 'Escolher a entrega' : 'Finalizar venda'}
             </button>
           )}
 

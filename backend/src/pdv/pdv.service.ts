@@ -23,7 +23,7 @@ import * as crypto from 'crypto';
 import { CashbackService } from '../cashback/cashback.service';
 import { PedidoOnlineService } from './pedido-online.service';
 import { faltandoDadosClienteOnline } from '../common/dados-cliente-online';
-import { vendaViraPedidoOnline } from '../common/venda-vira-pedido-online';
+import { motivoLojaCanalSemEntrega, vendaViraPedidoOnline } from '../common/venda-vira-pedido-online';
 import { ehItemSemEstoque } from '../common/item-sem-estoque';
 import { SQL_SEM_LOJA_CANAL, ehLojaCanal } from '../common/loja-canal';
 import { ORIGEM_LINK_PAGBANK, TIPO_LINK_PAGBANK, ehOrigemVendaOnline } from '../common/link-pagamento-pagbank';
@@ -3900,6 +3900,28 @@ export class PdvService {
           `Faltam R$${(sale.total - jaPago).toFixed(2)}.`,
       );
     }
+
+    // LOJA-CANAL NÃO TEM BALCÃO (23/12, LP-003020): venda 100% vale-troca na
+    // loja 13/SITE sem entrega fechava como "troca par de balcão" — vale gasto,
+    // estoque baixado numa loja sem arara e nenhum pedido/card. Recusa AQUI,
+    // antes de gravar qualquer coisa: depois do finalize só sobra resgate na
+    // mão. Régua (e a história) em `motivoLojaCanalSemEntrega`.
+    const semEntrega = motivoLojaCanalSemEntrega({
+      lojaCanal: ehLojaCanal(sale.storeCode),
+      treino: !!(sale as any).isTraining || !!input.trainingRequest,
+      temPeca: (sale.items || []).some((it: any) => this.isStockEligibleItem(it)),
+      payments: payments as any[],
+      entregaTipo: (sale as any).entregaTipo,
+      entregaStoreCode: (sale as any).entregaStoreCode,
+      customerCep: (sale as any).customerCep,
+    });
+    if (semEntrega) {
+      this.logger.warn(
+        `[pdv] finalize REJEITADO (loja-canal sem entrega): venda ${sale.id} loja=${sale.storeCode} ` +
+          `entrega=${(sale as any).entregaTipo || '—'}/${(sale as any).entregaStoreCode || '—'}`,
+      );
+      throw new BadRequestException(semEntrega);
+    }
     // 0 pagamentos (troca par zerada) → 'troca_par' · 1 → método dele · N → "MULTIPLO"
     const finalMethod =
       (payments as any[]).length === 0
@@ -4646,6 +4668,8 @@ export class PdvService {
     dados?: {
       nome?: string; cep?: string; endereco?: string; numero?: string; complemento?: string;
       bairro?: string; cidade?: string; uf?: string; entregaTipo?: string;
+      /** LOJA QUE ATENDE a retirada/motoboy (23/12). Vazio = a própria vendedora. */
+      entregaStoreCode?: string | null;
       /** PEDIDO PARCIAL (16/11): só estas linhas da venda viram pedido. Vazio = todas. */
       itemIds?: string[];
     },
@@ -4656,13 +4680,23 @@ export class PdvService {
     }
     if ((sale as any).isTraining) throw new BadRequestException('Venda de treinamento não vira pedido');
 
+    // Idempotência ANTES de tudo: venda que já tem pedido devolve o número e
+    // não é tocada (nem endereço, nem entrega — o pedido já nasceu com os dele).
+    const existente = await (this.prisma as any).order.findFirst({
+      where: { source: 'pdv_online', checkoutInfo: { contains: `"pdvSaleId":"${sale.id}"` } },
+      select: { wcOrderNumber: true, status: true },
+    });
+    if (existente) {
+      return { ok: true, jaExistia: true, wcOrderNumber: existente.wcOrderNumber, status: existente.status };
+    }
+
     // Venda fechada sem CEP/entrega (caso Sandra Micheli, 17/08): a tela manda
     // os dados junto e a gente completa a venda ANTES de rotear — não existe
     // outra tela que edite endereço de venda finalizada, e o setEntrega recusa
     // venda que não está aberta.
+    const upd: any = {};
     if (dados && Object.keys(dados).length) {
       const limpo = (v?: string, max = 120) => String(v ?? '').trim().slice(0, max) || null;
-      const upd: any = {};
       if (dados.nome !== undefined && limpo(dados.nome)) upd.customerName = limpo(dados.nome);
       if (dados.cep !== undefined) upd.customerCep = String(dados.cep).replace(/\D/g, '') || null;
       if (dados.endereco !== undefined) upd.customerEndereco = limpo(dados.endereco);
@@ -4678,19 +4712,43 @@ export class PdvService {
         }
         upd.entregaTipo = tipo;
       }
-      if (Object.keys(upd).length) {
-        await (this.prisma as any).pdvSale.update({ where: { id: sale.id }, data: upd });
-        sale = await this.getSale(saleId);
+      /**
+       * QUEM ATENDE (23/12, LP-003020). O resgate só sabia "retira na loja
+       * vendedora" — e a venda que mais precisa dele é a da loja-canal, que
+       * não tem balcão: o pedido nasceria "retira na loja 13". Mesma validação
+       * do caixa (`resolverLojaQueAtende`): loja inexistente/inativa é recusa,
+       * PAC/SEDEX zeram o campo.
+       */
+      if (dados.entregaStoreCode !== undefined || upd.entregaTipo) {
+        const tipoFinal = String(upd.entregaTipo ?? (sale as any).entregaTipo ?? '');
+        upd.entregaStoreCode = await this.resolverLojaQueAtende(
+          tipoFinal,
+          sale.storeCode,
+          dados.entregaStoreCode !== undefined ? dados.entregaStoreCode : (sale as any).entregaStoreCode,
+        );
       }
     }
 
-    const existente = await (this.prisma as any).order.findFirst({
-      where: { source: 'pdv_online', checkoutInfo: { contains: `"pdvSaleId":"${sale.id}"` } },
-      select: { wcOrderNumber: true, status: true },
-    });
-    if (existente) {
-      return { ok: true, jaExistia: true, wcOrderNumber: existente.wcOrderNumber, status: existente.status };
+    // Loja-canal não tem balcão nem moto: retirada/motoboy "nela mesma" criaria
+    // um pedido que loja nenhuma enxerga como seu. Confere o que a venda VAI
+    // ter (o que chegou agora por cima do que já estava) e recusa ANTES de
+    // gravar — venda finalizada não fica com meia entrega.
+    {
+      const tipo = String(upd.entregaTipo ?? (sale as any).entregaTipo ?? '').toLowerCase();
+      const loja = 'entregaStoreCode' in upd ? upd.entregaStoreCode : (sale as any).entregaStoreCode;
+      if (ehLojaCanal(sale.storeCode) && (tipo === 'retirada' || tipo === 'motoboy') && !String(loja || '').trim()) {
+        throw new BadRequestException(
+          tipo === 'retirada'
+            ? 'A loja SITE não tem balcão — escolha em qual loja a cliente retira.'
+            : 'A loja SITE não tem moto — escolha qual loja manda o motoboy.',
+        );
+      }
     }
+    if (Object.keys(upd).length) {
+      await (this.prisma as any).pdvSale.update({ where: { id: sale.id }, data: upd });
+      sale = await this.getSale(saleId);
+    }
+
     if (!this.pedidoOnline.enabled()) {
       throw new BadRequestException('Roteamento de pedido online desligado (PEDIDO_ONLINE_ROTEAMENTO)');
     }

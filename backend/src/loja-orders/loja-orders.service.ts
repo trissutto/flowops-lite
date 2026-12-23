@@ -766,7 +766,12 @@ export class LojaOrdersService implements OnModuleInit {
       this.logger.warn(`[loja] total recalculado <= 0 (subtotal=${subtotal} cupom=${descontoCupom})`);
       return {
         ok: false,
-        erro: 'O valor do pedido ficou inválido. Confira a sacola e tente de novo. 💜',
+        // Vale/cupom que cobre tudo (LP-003020, 23/12): o checkout só fecha
+        // com PIX ou cartão — "confira a sacola" mandava revisar o que está certo.
+        erro:
+          descontoCupom > 0
+            ? 'Seu vale cobre o pedido inteiro, e o site ainda não fecha compra sem valor a pagar. Chame a gente no WhatsApp que finalizamos o pedido para você com o mesmo vale. 💜'
+            : 'O valor do pedido ficou inválido. Confira a sacola e tente de novo. 💜',
         code: 'validation_error',
       };
     }

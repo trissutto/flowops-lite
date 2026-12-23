@@ -483,7 +483,16 @@ const server = http.createServer((req, res) => {
       ],
     };
     v2.total = v2.items.reduce((s, i) => s + i.total, 0);
-    return [v1, v2];
+    // v-sel-3 (23/12, LP-003020): venda da loja SITE paga 100% com vale-troca,
+    // fechada sem entrega — o resgate tem que perguntar em qual loja ela retira.
+    const v3 = {
+      ...base, id: 'v-sel-3cccc', storeCode: '13', storeName: 'SITE', entregaTipo: null, entregaStoreCode: null,
+      customerCep: '13201000', customerCidade: 'Jundiai', customerUf: 'SP', sellerName: 'KARINE',
+      customerName: 'CLIENTE DO VALE (SIMULADO)', pagamento: 'vale_troca',
+      items: [item('it-8', '5296118', 'VLM-222', 'PRETO', '46', 'VESTIDO VLM-222 PRETO 46', 139.9)],
+    };
+    v3.total = 139.9;
+    return [v1, v2, v3];
   })();
   if (url.pathname === '/api/pdv/produtos-vendidos') {
     const linhas = [];
@@ -493,9 +502,9 @@ const server = http.createServer((req, res) => {
           tipo: 'venda', saleNumber: v.id.slice(0, 8), saleId: v.id, itemId: it.id,
           data: new Date().toISOString().slice(0, 10), hora: v.id.endsWith('aaaa') ? '12:38' : '11:24',
           sku: it.sku, ref: it.ref, cor: it.cor, tamanho: it.tamanho, descricao: it.descricao, qty: it.qty,
-          precoUnit: it.precoUnit, total: it.total, storeCode: '01', storeName: 'Loja Santos', sellerName: v.sellerName,
-          customerName: v.customerName, customerCpf: v.customerCpf, paymentMethod: 'venda_online',
-          paymentsBreakdown: [{ method: 'venda_online', valor: v.total }], saleTotal: v.total,
+          precoUnit: it.precoUnit, total: it.total, storeCode: v.storeCode, storeName: v.storeName, sellerName: v.sellerName,
+          customerName: v.customerName, customerCpf: v.customerCpf, paymentMethod: v.pagamento || 'venda_online',
+          paymentsBreakdown: [{ method: v.pagamento || 'venda_online', valor: v.total }], saleTotal: v.total,
         });
       }
     }
@@ -508,6 +517,14 @@ const server = http.createServer((req, res) => {
         porModalidade: { dinheiro: 0, pix: 0, credito: 0, debito: 0, crediario: 0, vale_troca: 0, outros: valor },
       },
     });
+  }
+  // Quem pode entregar (a mesma lista do caixa): sem a loja-canal. SIMULADO.
+  if (/^\/api\/pdv\/sales\/[^/]+\/lojas-entrega$/.test(url.pathname)) {
+    const loja = (code, name, cobertas) => ({
+      code, name, city: name, cobertas, total: 1, temTudo: cobertas === 1, faltam: cobertas ? [] : ['VLM-222 PRETO 46'],
+      cidadeDaCliente: code === '10', ehVendedora: false,
+    });
+    return json({ total: 1, cidadeCliente: 'Jundiai', lojas: [loja('10', 'JUNDIAI', 1), loja('01', 'SANTOS', 0), loja('06', 'SOROCABA', 1)] });
   }
   const mSaleSel = /^\/api\/pdv\/sales\/([^/]+)$/.exec(url.pathname);
   if (mSaleSel && req.method === 'GET') {
@@ -523,6 +540,10 @@ const server = http.createServer((req, res) => {
       const invalida = ids.find((id) => !pecas.some((p) => p.id === id));
       console.log(`[mock] POST gerar-pedido-online ${mGerar[1]} ${JSON.stringify(body)}`);
       if (invalida) return json({ message: `Peça ${invalida} não é desta venda` }, 400);
+      // A mesma recusa do backend: loja-canal não tem balcão.
+      if (v?.storeCode === '13' && body.entregaTipo === 'retirada' && !body.entregaStoreCode) {
+        return json({ message: 'A loja SITE não tem balcão — escolha em qual loja a cliente retira.' }, 400);
+      }
       const noPedido = ids.length ? pecas.filter((p) => ids.includes(p.id)) : pecas;
       const n = (l) => l.reduce((s, p) => s + p.qty, 0);
       const parcial = ids.length && noPedido.length < pecas.length ? { pecasNoPedido: n(noPedido), pecasDaVenda: n(pecas) } : null;

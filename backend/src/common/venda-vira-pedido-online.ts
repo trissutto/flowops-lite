@@ -39,3 +39,77 @@ export function vendaViraPedidoOnline(
   if (metodos.some((m) => m === 'venda_online')) return true;
   return metodos.every((m) => m === 'vale_troca') && !!String(entregaTipo || '').trim();
 }
+
+/**
+ * A VENDA DA LOJA-CANAL QUE FECHARIA SEM PEDIDO — devolve o motivo da recusa,
+ * ou null quando pode fechar (23/12/2026, pedido LP-003020).
+ *
+ * A cliente devolveu o vestido em Jundiaí, ganhou o vale e quis outra peça pra
+ * retirar na loja. O site recusou (o vale cobria o pedido inteiro, total R$ 0)
+ * e a matriz fechou pelo PDV da loja 13/SITE: bipou a peça, aplicou o vale e o
+ * caixa fechou sozinho — a tela finaliza no instante em que a venda fica 100%
+ * paga, e ninguém perguntou a entrega. Pela régua 2 acima, 100% vale_troca SEM
+ * entrega é "troca par de balcão": vale gasto, estoque baixado na loja-canal
+ * (que não tem arara) e NENHUM pedido, NENHUM card. A cliente ficou sem vale e
+ * sem peça, e nenhuma tela mostrava isso.
+ *
+ * A régua 2 continua certa pra loja física — lá a troca par de balcão existe e
+ * é o caso comum. O que não existe é balcão na loja-canal (`common/loja-canal`:
+ * "não tem arara, balcão nem moto"): peça vendida ali SEMPRE precisa de alguém
+ * que separe. Então, só nela, a venda 100% vale-troca com peça não fecha sem
+ * o que o pedido online precisa pra nascer:
+ *   1. forma de entrega;
+ *   2. retirada/motoboy → a LOJA que atende (senão o pedido nasce "retira na
+ *      loja 13", o caso ON-000006);
+ *   3. PAC/SEDEX → CEP (sem ele `criarDoFinalize` devolve null e a venda cai
+ *      no balcão do mesmo jeito, calada).
+ *
+ * Recusar ANTES de fechar é o ponto: depois do finalize o vale já está gasto e
+ * o estoque já baixou — só sobra resgate na mão.
+ *
+ * Escopo estreito de propósito: pagamento em dinheiro/pix na loja-canal não
+ * entra (existem ~60 vendas assim e não sei dizer que são erro), e venda com
+ * `venda_online` já vira pedido pela régua 1.
+ */
+export function motivoLojaCanalSemEntrega(v: {
+  lojaCanal: boolean;
+  treino?: boolean | null;
+  /** A venda tem pelo menos uma PEÇA (frete, vale presente e linha manual não contam). */
+  temPeca: boolean;
+  payments: Array<{ method?: string | null }> | null | undefined;
+  entregaTipo?: string | null;
+  entregaStoreCode?: string | null;
+  customerCep?: string | null;
+}): string | null {
+  if (!v.lojaCanal || v.treino || !v.temPeca) return null;
+  const metodos = (v.payments ?? []).map((p) => String(p?.method || '').trim().toLowerCase());
+  if (!metodos.length || !metodos.every((m) => m === 'vale_troca')) return null;
+
+  const tipo = String(v.entregaTipo || '').trim().toLowerCase();
+  const rodape = ' O vale-troca já aplicado continua na venda.';
+  if (!tipo) {
+    return (
+      'A loja SITE não tem balcão: esta venda paga com vale-troca precisa da forma de entrega ' +
+      'pra virar pedido e uma loja separar a peça. Escolha a entrega (retirada em qual loja, ' +
+      'motoboy, PAC ou SEDEX) e finalize de novo.' +
+      rodape
+    );
+  }
+  if ((tipo === 'retirada' || tipo === 'motoboy') && !String(v.entregaStoreCode || '').trim()) {
+    return (
+      (tipo === 'retirada'
+        ? 'Falta escolher em qual loja a cliente retira'
+        : 'Falta escolher qual loja manda o motoboy') +
+      ' — a loja SITE não tem balcão nem moto. Escolha a loja e finalize de novo.' +
+      rodape
+    );
+  }
+  if (tipo !== 'retirada' && String(v.customerCep || '').replace(/\D/g, '').length !== 8) {
+    return (
+      'Falta o CEP da cliente: sem ele o pedido de entrega não nasce e nenhuma loja separa a peça. ' +
+      'Complete o endereço no cadastro (F6) e finalize de novo.' +
+      rodape
+    );
+  }
+  return null;
+}
