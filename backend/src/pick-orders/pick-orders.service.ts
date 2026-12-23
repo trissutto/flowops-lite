@@ -31,7 +31,7 @@ import { transportadoraParaCliente } from '../common/transportadora-cliente';
 import { JuntadaService } from './juntada.service';
 import { outrosCardsDaLoja, pecaDoCard, whereDoCard } from '../common/itens-do-card';
 import { orfaEhDoCardUnico } from '../common/troca-bloqueio';
-import { mensagemPedidoIncompleto, pecasSemLoja, travaPedidoIncompletoLigada } from '../common/pedido-incompleto';
+import { mensagemPedidoIncompleto, orfasQueOCardAvisa, pecasSemLoja, travaPedidoIncompletoLigada } from '../common/pedido-incompleto';
 import {
   LABEL_CONGELADO,
   MOTIVO_CONGELADO,
@@ -2888,6 +2888,47 @@ export class PickOrdersService {
       arr.push(it);
       itemsByOrder.set(it.orderId, arr);
     }
+    /**
+     * PEDIDO INCOMPLETO NO CARD (23/12 — ON-001892). A matriz moveu na mão SÓ
+     * uma peça pra Itanhaém; a outra ficou sem loja. O card listava "Peças
+     * (1)" e nada dizia que o pedido tinha 2 — a loja só descobria na trava
+     * do envio, com a caixa já embalada. Aqui vai a lista das peças que ainda
+     * esperam a matriz, pro card avisar desde o primeiro minuto. Régua em
+     * `common/pedido-incompleto` (a mesma leitura da trava do envio).
+     */
+    const linhasVivas = orderIds.length
+      ? await this.prisma.orderItem.findMany({
+          where: { orderId: { in: orderIds }, cancelledAt: null },
+          select: {
+            orderId: true, sku: true, quantity: true, ref: true, cor: true, tamanho: true,
+            productName: true, assignedStoreId: true, cancelledAt: true,
+          },
+        })
+      : [];
+    const vivasPorPedido = new Map<string, typeof linhasVivas>();
+    for (const l of linhasVivas) {
+      const arr = vivasPorPedido.get(l.orderId) ?? [];
+      arr.push(l);
+      vivasPorPedido.set(l.orderId, arr);
+    }
+    const travaIncompletoLigada = travaPedidoIncompletoLigada();
+    const pedidoIncompletoDe = (r: any) => {
+      if (!['new', 'separating', 'separated', 'ready'].includes(r.status)) return null;
+      const orfas = orfasQueOCardAvisa(vivasPorPedido.get(r.orderId) ?? []);
+      if (!orfas.length) return null;
+      return {
+        travaEnvio: travaIncompletoLigada,
+        pecas: orfas.map((l) => ({
+          sku: String(l.sku || '').trim(),
+          ref: l.ref ?? null,
+          cor: l.cor ?? null,
+          tamanho: l.tamanho ?? null,
+          descricao: l.productName ?? null,
+          qty: Number(l.quantity) || 1,
+        })),
+      };
+    };
+
     // CARD DE COMPLEMENTO (07/10 — ON-000600): a loja pode ter 2 cards no
     // mesmo pedido (a caixa que já saiu + a segunda). Cada card mostra só as
     // peças dele — senão a segunda caixa listaria o que já foi pelo correio.
@@ -3252,6 +3293,8 @@ export class PickOrdersService {
         faltamBipar: faltamBiparDe(r),
         // Envio esperando decisão da matriz (2+ pacotes em SP) — pinta a faixa.
         aguardaDecisaoPacotes: aguardaDecisaoDe(r),
+        // Peças do pedido ainda SEM LOJA (23/12) — o card avisa antes da trava.
+        pedidoIncompleto: pedidoIncompletoDe(r),
         /**
          * CARD RECEPTOR DA RETIRADA (26/09, LP-001652): card próprio da loja
          * onde a cliente busca, SEM peça própria — tudo chega por
@@ -4541,8 +4584,14 @@ export class PickOrdersService {
     const cardsDoPedido = await this.prisma.pickOrder.findMany({
       where: { orderId: row.orderId }, select: { id: true, storeId: true },
     });
+    // Peça SEM LOJA só é deste card em pedido que nunca foi carimbado
+    // (23/12 — ON-001892): com a preta movida na mão pra Itanhaém e a blush
+    // sem loja, o cupom do card listava as duas e a fila da loja, uma.
+    const orfaDoCard = orfaEhDoCardUnico(row.order.items.filter((i) => !(i as any).cancelledAt));
     const items = row.order.items.filter(
-      (i) => !(i as any).cancelledAt && (!i.assignedStoreId || pecaDoCard(i as any, row, cardsDoPedido)),
+      (i) =>
+        !(i as any).cancelledAt &&
+        (i.assignedStoreId ? pecaDoCard(i as any, row, cardsDoPedido) : orfaDoCard),
     );
     // Parse snapshot do cliente (só em transferência) pro frontend não precisar
     // parsear JSON textual de novo.

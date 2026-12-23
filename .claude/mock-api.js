@@ -537,7 +537,11 @@ const server = http.createServer((req, res) => {
   // `--admin` (node .claude/mock-api.js --admin) pra previewar a retaguarda.
   if (url.pathname === '/api/auth/me') {
     const admin = process.argv.includes('--admin');
-    return json({ role: admin ? 'admin' : 'store', storeCode: '01', name: 'Loja Santos' });
+    // `storeId`/`storeName`: sem eles a home /minha-loja manda o usuário embora.
+    return json({
+      role: admin ? 'admin' : 'store', storeCode: '01', name: 'Loja Santos',
+      ...(admin ? {} : { storeId: 'loja01', storeName: 'LOJA SIMULADA' }),
+    });
   }
   // ── Notas do PDV — destinatário CNPJ (16/11/2026, rejeição 181) ───────────
   // /minha-loja/pdv/notas: uma NFC-e REJEITADA com CNPJ no destinatário. A
@@ -590,7 +594,29 @@ const server = http.createServer((req, res) => {
   }
   if (url.pathname === '/api/pdv/discount-policy') return json({ freeUpToPct: 5, caixaUpToPct: 10 });
   if (url.pathname === '/api/pdv/convenio/ativo') return json(null);
-  if (url.pathname === '/api/pick-orders/mine') return json([]);
+  // PEDIDO INCOMPLETO no card da loja (23/12/2026, ON-001892): a matriz moveu
+  // só a preta pra cá e a blush ficou sem loja — o card avisa qual peça falta.
+  // Só com `--pedido-incompleto` (node .claude/mock-api.js --pedido-incompleto):
+  // sem a flag a fila segue vazia, senão todo preview do PDV abriria o popup.
+  if (url.pathname === '/api/pick-orders/mine' && !process.argv.includes('--pedido-incompleto')) return json([]);
+  if (url.pathname === '/api/pick-orders/mine') {
+    const agora = new Date().toISOString();
+    return json([{
+      id: 'card-simulado-1', status: 'new', trackingCode: null, carrier: null, createdAt: agora, updatedAt: agora,
+      isTransfer: false, transferToStoreCode: null, servicoEnvio: 'SEDEX', faltamBipar: 1,
+      pedidoIncompleto: {
+        travaEnvio: true,
+        pecas: [{ sku: '8000000048363', ref: 'BMM-100', cor: 'BLUSH', tamanho: '60', descricao: 'BLUSA MANGA CURTA', qty: 1 }],
+      },
+      order: {
+        id: 'pedido-simulado-1', wcOrderId: 960009999, wcOrderNumber: 'ON-SIMULADO', source: 'pdv_online',
+        customerName: 'CLIENTE SIMULADA', customerPhone: null, customerCpf: null, customerEmail: null,
+        shippingCep: '11000000', shippingAddress: 'Rua de Teste, 1', totalAmount: 149.79, wcDateCreated: agora,
+        isPickup: false, pickupStoreCode: null, shippingMethod: 'SEDEX',
+        items: [{ id: 'item-1', sku: '11344797', productName: 'BLUSA MANGA CURTA BMM-100 PRETO 60', ref: 'BMM-100', cor: 'PRETO', tamanho: '60', quantity: 1 }],
+      },
+    }]);
+  }
   if (url.pathname === '/api/realignment/mine') return json([]);
   if (url.pathname === '/api/pdv/cobrancas-online') return json([]);
   if (url.pathname === '/api/pdv/carrinhos-abandonados') return json([]);

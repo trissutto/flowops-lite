@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { feederOrfao } from '../common/destino-obrigatorio';
 import { estaCongelado } from '../common/pedido-congelado';
 import { pecaDoCard } from '../common/itens-do-card';
+import { orfaEhDoCardUnico } from '../common/troca-bloqueio';
 
 /**
  * LINHA DO TEMPO + RAIO-X DO PEDIDO (26/08/2026 — contrato do dono).
@@ -348,6 +349,11 @@ export class LinhaDoTempoService {
       return sc;
     };
 
+    // Peça sem loja só é "do card único" em pedido que NUNCA foi carimbado.
+    const orfaDoCardUnico = orfaEhDoCardUnico(
+      (order.items as any[]).filter((i) => !i.cancelledAt),
+    );
+
     const pecas: PecaRaioX[] = order.items.map((it: any) => {
       const base = {
         orderItemId: it.id,
@@ -394,6 +400,14 @@ export class LinhaDoTempoService {
       const cardUnico = (() => {
         if (it.assignedStoreId) return null;
         if (order.pickOrders.length !== 1) return null;
+        // ⚠️ SÓ SE NENHUMA PEÇA DO PEDIDO TIVER LOJA (23/12 — ON-001892). A
+        // automática não roteou (ruptura numa peça), a matriz moveu na mão SÓ
+        // a preta pra Itanhaém e a blush ficou sem loja. O card da loja lê o
+        // carimbo e mostrava 1 peça; esta tela pintava a blush como "ITANHAÉM
+        // · aguardando a loja iniciar", sem alerta — ninguém via que faltava
+        // decidir a peça. É a régua de 02/12 (ON-001517) que o
+        // `listByWcOrderId` e a troca já usavam e o raio-x não.
+        if (!orfaDoCardUnico) return null;
         const unico: any = order.pickOrders[0];
         if (unico.status === 'cancelled') return null; // card morto não assume peça
         if (!['shipped', 'delivered'].includes(unico.status)) return unico;

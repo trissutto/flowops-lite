@@ -1,4 +1,4 @@
-import { mensagemPedidoIncompleto, pecasSemLoja, travaPedidoIncompletoLigada } from './pedido-incompleto';
+import { mensagemPedidoIncompleto, orfasQueOCardAvisa, pecasSemLoja, travaPedidoIncompletoLigada } from './pedido-incompleto';
 
 describe('pedido-incompleto', () => {
   // O ON-000600 como estava às 15:46 de 05/10: 1 peça em São José, 2 sem loja.
@@ -30,6 +30,41 @@ describe('pedido-incompleto', () => {
     const msg = mensagemPedidoIncompleto(pecasSemLoja(on600));
     expect(msg).toMatch(/PEDIDO INCOMPLETO/);
     expect(msg).toMatch(/13131 PRETO 48 · 131008 AZUL 50/);
+  });
+
+  describe('o que o card da loja avisa (ON-001892)', () => {
+    // Matriz moveu na mão só a preta pra Itanhaém; a blush ficou sem loja.
+    const on1892 = [
+      { sku: '11344797', ref: 'BMM-100', cor: 'PRETO', tamanho: '60', quantity: 1, assignedStoreId: 'itanhaem', cancelledAt: null },
+      { sku: '8000000048363', ref: 'BMM-100', cor: 'BLUSH', tamanho: '60', quantity: 1, assignedStoreId: null, cancelledAt: null },
+    ];
+
+    it('peça sem loja num pedido que já tem peça com loja: avisa', () => {
+      expect(orfasQueOCardAvisa(on1892).map((l) => l.sku)).toEqual(['8000000048363']);
+    });
+
+    it('pedido que NUNCA foi carimbado (legado de loja única): a peça é do card, não avisa', () => {
+      expect(orfasQueOCardAvisa(on1892.map((l) => ({ ...l, assignedStoreId: null })))).toEqual([]);
+    });
+
+    it('peça resolvida (cancelada) e frete não entram no aviso', () => {
+      expect(
+        orfasQueOCardAvisa([
+          on1892[0],
+          { ...on1892[1], cancelledAt: new Date() },
+          { sku: 'FRETE', ref: 'FRETE', quantity: 1, assignedStoreId: null, cancelledAt: null },
+        ]),
+      ).toEqual([]);
+    });
+
+    it('loja de peça CANCELADA não conta como carimbo', () => {
+      expect(
+        orfasQueOCardAvisa([
+          { ...on1892[0], cancelledAt: new Date() },
+          on1892[1],
+        ]),
+      ).toEqual([]);
+    });
   });
 
   it('kill-switch', () => {

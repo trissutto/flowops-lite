@@ -131,6 +131,52 @@ describe('Raio-X do pedido — por que a peça está sem loja', () => {
     expect(r.pecas[0].onde).toContain('MOEMA');
   });
 
+  /**
+   * ON-001892 (23/12): a automática não roteou, a matriz moveu na mão SÓ a
+   * preta pra Itanhaém e a blush ficou sem loja. O card da loja (que lê o
+   * carimbo) mostrava 1 peça de 2, e o raio-x pintava a blush como
+   * "ITANHAÉM — na fila", sem alerta nenhum.
+   */
+  it('UMA peça movida na mão e a outra sem loja: a órfã NÃO é do card único', async () => {
+    const service = montar({
+      status: 'separating',
+      routingResult: null,
+      items: [
+        { ...PECA, id: 'preta', sku: '11344797', cor: 'PRETO', assignedStoreId: 's01' },
+        { ...PECA, id: 'blush', sku: '8000000048363', cor: 'BLUSH', assignedStoreId: null },
+      ],
+      pickOrders: [
+        { id: 'p1', storeId: 's01', status: 'new', createdAt: new Date(), isTransfer: false, transferToStoreCode: null, store: { code: '01', name: 'ITANHAÉM' } },
+      ],
+    });
+    const r: any = await service.porWcOrderId(950000215);
+    const [preta, blush] = r.pecas;
+
+    expect(preta.estado).toBe('com_loja');
+    expect(preta.storeCode).toBe('01');
+    expect(blush.estado).toBe('sem_dono');
+    expect(blush.storeCode).toBeNull();
+    expect(blush.cor_semaforo).toBe('vermelho');
+    expect(r.alertas.join(' ')).toContain('1 peça(s) sem dono');
+  });
+
+  it('peça CANCELADA com loja não conta: o pedido segue "nunca carimbado"', async () => {
+    const service = montar({
+      routingResult: null,
+      items: [
+        PECA,
+        { ...PECA, id: 'cancelada', sku: '999', assignedStoreId: 's15', cancelledAt: new Date() },
+      ],
+      pickOrders: [
+        { id: 'p1', storeId: 's15', status: 'new', createdAt: new Date(), isTransfer: false, transferToStoreCode: null, store: { code: '15', name: 'MOEMA' } },
+      ],
+    });
+    const r: any = await service.porWcOrderId(950000215);
+
+    expect(r.pecas[0].estado).toBe('com_loja');
+    expect(r.pecas[0].storeName).toBe('MOEMA');
+  });
+
   it('pedido de DUAS lojas sem carimbo: continua sem dono (não chuta loja)', async () => {
     const service = montar({
       routingResult: null,

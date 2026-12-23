@@ -112,6 +112,22 @@ interface PickOrderRow {
    *  faixa âmbar no lugar dos botões de envio. Separação/bipe seguem. */
   aguardaDecisaoPacotes?: boolean;
   /**
+   * PEDIDO INCOMPLETO (23/12, ON-001892): peças deste pedido que ainda estão
+   * SEM LOJA — a matriz moveu só uma parte pra cá. O card avisa desde o
+   * primeiro minuto (antes a loja só descobria na trava do envio).
+   */
+  pedidoIncompleto?: {
+    travaEnvio: boolean;
+    pecas: Array<{
+      sku: string;
+      ref: string | null;
+      cor: string | null;
+      tamanho: string | null;
+      descricao: string | null;
+      qty: number;
+    }>;
+  } | null;
+  /**
    * O card ainda pode gerar a CAIXA (etiqueta + NF de transferência)?
    * Resposta do backend, régua `common/etiqueta-retirada` — a tela não
    * recalcula por status: a retirada continua podendo alguns dias DEPOIS do
@@ -3203,6 +3219,42 @@ function PickOrderCard({
         );
       })()}
 
+      {/* PEDIDO INCOMPLETO (23/12, ON-001892): a matriz mandou pra cá só uma
+          parte e o resto ainda está sem loja. Sem esta faixa o card dizia
+          "Peças (1)" num pedido de 2 e a loja só descobria na hora de postar. */}
+      {!!row.pedidoIncompleto?.pecas?.length && (
+        <section className="mx-4 mt-3 rounded-lg border-2 border-red-300 bg-red-50 px-3 py-2.5 text-sm text-red-900">
+          <div className="font-extrabold uppercase tracking-wide text-xs">
+            ⚠️ Pedido incompleto —{' '}
+            {row.pedidoIncompleto.pecas.reduce((s, p) => s + (p.qty || 1), 0) === 1
+              ? 'falta 1 peça sem loja'
+              : `faltam ${row.pedidoIncompleto.pecas.reduce((s, p) => s + (p.qty || 1), 0)} peças sem loja`}
+          </div>
+          <ul className="mt-1 space-y-0.5 border-l-2 border-red-300 pl-2">
+            {row.pedidoIncompleto.pecas.map((p, k) => (
+              <li key={`${p.sku}-${k}`} className="text-xs font-semibold">
+                {p.qty}x{' '}
+                {refCorTam({ ref: p.ref ?? null, cor: p.cor ?? null, tamanho: p.tamanho ?? null }) ||
+                  p.descricao ||
+                  p.sku}
+              </li>
+            ))}
+          </ul>
+          <div className="mt-1.5 text-xs font-medium">
+            A matriz ainda não definiu qual loja separa{' '}
+            {row.pedidoIncompleto.pecas.length === 1 ? 'esta peça' : 'estas peças'}. Separe o que está na
+            lista abaixo e guarde
+            {row.pedidoIncompleto.travaEnvio ? (
+              <>
+                {' '}— <span className="font-bold">o envio fica travado</span> até a matriz resolver.
+              </>
+            ) : (
+              <> — <span className="font-bold">não poste</span> antes de a matriz resolver.</>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Itens — qty em badge circular de destaque */}
       <section className="px-4 py-3 space-y-2 text-sm">
         {/* Num pedido COMPOSTO esta lista é só o pedaço desta loja — dizer
@@ -3214,6 +3266,11 @@ function PickOrderCard({
             : composto?.pecasChegando
             ? `Peças nesta loja (${items.reduce((s, i) => s + (i.quantity ?? 0), 0)} de ${
                 items.reduce((s, i) => s + (i.quantity ?? 0), 0) + composto.pecasChegando
+              } do pedido)`
+            : row.pedidoIncompleto?.pecas?.length
+            ? `Peças nesta loja (${items.reduce((s, i) => s + (i.quantity ?? 0), 0)} de ${
+                items.reduce((s, i) => s + (i.quantity ?? 0), 0) +
+                row.pedidoIncompleto.pecas.reduce((s, p) => s + (p.qty || 1), 0)
               } do pedido)`
             : `Peças (${items.reduce((s, i) => s + (i.quantity ?? 0), 0)})`}
         </div>

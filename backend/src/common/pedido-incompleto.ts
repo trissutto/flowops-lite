@@ -40,6 +40,24 @@ export function pecasSemLoja<T extends LinhaDoPedido>(linhas: T[]): T[] {
   );
 }
 
+/**
+ * O QUE O CARD DA LOJA AVISA (23/12/2026 — ON-001892).
+ *
+ * A trava acima só fala na hora de POSTAR. Antes disso a loja via "Peças (1)"
+ * num pedido de 2 e nada dizia que a outra peça existia e estava sem loja —
+ * Itanhaém e a matriz olhavam o mesmo pedido e viam coisas diferentes. Aqui
+ * sai a lista que o card mostra desde o primeiro minuto.
+ *
+ * Recebe as peças VIVAS do pedido inteiro. Pedido que nunca foi carimbado
+ * (nenhuma peça com loja — o legado de loja única) não avisa nada: ali a peça
+ * sem loja É do card (`orfaEhDoCardUnico`, a mesma régua da ficha do pedido).
+ */
+export function orfasQueOCardAvisa<T extends LinhaDoPedido>(linhasVivasDoPedido: T[]): T[] {
+  const vivas = linhasVivasDoPedido.filter((l) => !l.cancelledAt);
+  if (!vivas.some((l) => !!l.assignedStoreId)) return [];
+  return pecasSemLoja(vivas);
+}
+
 export function mensagemPedidoIncompleto(faltam: LinhaDoPedido[]): string {
   const nomes = faltam.map(nomeDaPeca).join(' · ');
   return (
