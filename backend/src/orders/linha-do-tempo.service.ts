@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { feederOrfao } from '../common/destino-obrigatorio';
 import { estaCongelado } from '../common/pedido-congelado';
 import { pecaDoCard } from '../common/itens-do-card';
+import { orfaEhDoCardUnico } from '../common/troca-bloqueio';
 
 /**
  * LINHA DO TEMPO + RAIO-X DO PEDIDO (26/08/2026 — contrato do dono).
@@ -348,6 +349,25 @@ export class LinhaDoTempoService {
       return sc;
     };
 
+    /**
+     * PEÇA SEM LOJA SÓ É DO CARD ÚNICO QUANDO NENHUMA PEÇA DO PEDIDO TEM LOJA
+     * (28/12/2026 — LP-003253).
+     *
+     * Depois da troca de peça o pedido ficou sem card; a matriz moveu SÓ a
+     * peça nova pra Piracicaba e as outras duas ficaram sem loja. O card (que
+     * lê o carimbo) mostrava 1 peça de 3 — certo —, e este raio-x pintava as
+     * três como "PIRACICABA · Separada". Pior que a mentira: a lista de lojas
+     * do "mover peça" esconde a loja onde a peça "já está", então Piracicaba,
+     * que tinha as duas na arara, nem aparecia pra receber.
+     *
+     * A régua já existia (`orfaEhDoCardUnico`, 02/12 — ON-001517) e valia pro
+     * card e pra troca de peça; faltava aqui. Se alguma peça tem loja, o
+     * carimbo está valendo e a peça sem ele é ÓRFÃ de verdade.
+     */
+    const orfaVaiProCardUnico = orfaEhDoCardUnico(
+      (order.items as any[]).filter((i) => !i.cancelledAt),
+    );
+
     const pecas: PecaRaioX[] = order.items.map((it: any) => {
       const base = {
         orderItemId: it.id,
@@ -394,6 +414,7 @@ export class LinhaDoTempoService {
       const cardUnico = (() => {
         if (it.assignedStoreId) return null;
         if (order.pickOrders.length !== 1) return null;
+        if (!orfaVaiProCardUnico) return null; // outra peça tem loja: esta é órfã
         const unico: any = order.pickOrders[0];
         if (unico.status === 'cancelled') return null; // card morto não assume peça
         if (!['shipped', 'delivered'].includes(unico.status)) return unico;

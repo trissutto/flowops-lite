@@ -5247,7 +5247,11 @@ export default function PedidoDetailPage() {
                 )}
               </p>
               <p className="text-xs text-slate-500 mt-1">
-                {moverPeca.totalNoCard > 1
+                {/* Peça SEM loja (28/12 — LP-003253): não há card pra esvaziar;
+                    a frase de baixo dizia que "a loja sai do pedido". */}
+                {!moverPeca.fromStoreCode
+                  ? 'Esta peça está SEM LOJA — escolha quem separa. Loja que já está no pedido recebe no mesmo card (uma caixa só).'
+                  : moverPeca.totalNoCard > 1
                   ? `As outras ${moverPeca.totalNoCard - 1} peça(s) do card CONTINUAM na ${moverPeca.fromStoreCode}.`
                   : 'É a única peça do card — a loja sai do pedido.'}
               </p>

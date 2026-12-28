@@ -145,6 +145,57 @@ describe('Raio-X do pedido — por que a peça está sem loja', () => {
     expect(r.pecas[0].storeCode).toBeNull();
   });
 
+  /**
+   * LP-003253 (28/12): depois da troca de peça o pedido ficou sem card; a
+   * matriz moveu SÓ a peça nova pra Piracicaba e as outras duas ficaram sem
+   * loja. O card mostrava 1 peça de 3 e o raio-x pintava as três como
+   * "PIRACICABA · Separada" — e a lista de lojas do "mover peça" escondia
+   * Piracicaba, porque a peça "já estava" lá.
+   */
+  it('UM card, uma peça COM loja e duas SEM: as sem loja são órfãs, não do card', async () => {
+    const service = montar({
+      routingResult: JSON.stringify({ success: true, strategy: 'single-store', assignments: [] }),
+      items: [
+        { ...PECA, id: 'item-1', sku: '8000000022479', ref: 'CON-200', cor: 'ROYAL', tamanho: '52' },
+        { ...PECA, id: 'item-2', sku: '5332502', ref: 'VLM-222', cor: 'ROYAL', tamanho: '54' },
+        { ...PECA, id: 'item-3', sku: '8000000065261', ref: 'C5228', cor: 'TERRACOTA', tamanho: '52', assignedStoreId: 's05' },
+      ],
+      pickOrders: [
+        { id: 'p1', storeId: 's05', status: 'separated', createdAt: new Date(), isTransfer: false, transferToStoreCode: null, store: { code: '05', name: 'PIRACICABA' } },
+      ],
+    });
+    const r: any = await service.porWcOrderId(950003253);
+
+    expect(r.pecas[0].estado).toBe('sem_dono');
+    expect(r.pecas[0].storeCode).toBeNull();
+    expect(r.pecas[0].cor_semaforo).toBe('vermelho');
+    expect(r.pecas[1].estado).toBe('sem_dono');
+    expect(r.pecas[1].storeCode).toBeNull();
+    // A peça movida continua com a loja dela.
+    expect(r.pecas[2].estado).toBe('com_loja');
+    expect(r.pecas[2].storeCode).toBe('05');
+    // E o pedido avisa que tem peça parada.
+    expect(r.alertas.join(' ')).toContain('2 peça(s) sem dono');
+  });
+
+  it('peça CANCELADA com loja não tira as outras do card único', async () => {
+    // Só peça viva conta: a cancelada pode ter ficado com o carimbo antigo.
+    const service = montar({
+      routingResult: null,
+      items: [
+        { ...PECA, id: 'item-1' },
+        { ...PECA, id: 'item-2', sku: '999', assignedStoreId: 's02', cancelledAt: new Date() },
+      ],
+      pickOrders: [
+        { id: 'p1', storeId: 's15', status: 'new', createdAt: new Date(), isTransfer: false, transferToStoreCode: null, store: { code: '15', name: 'MOEMA' } },
+      ],
+    });
+    const r: any = await service.porWcOrderId(950000215);
+
+    expect(r.pecas[0].estado).toBe('com_loja');
+    expect(r.pecas[0].storeName).toBe('MOEMA');
+  });
+
   it('JSON corrompido no routingResult não derruba o raio-x', async () => {
     const service = montar({ routingResult: '{isso não é json' });
     const r: any = await service.porWcOrderId(950000215);
