@@ -3,6 +3,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { WhatsappService } from '../whatsapp/whatsapp.service';
 import { ehItemSemEstoque } from '../common/item-sem-estoque';
 import { pedidoOnlineLiberado } from '../common/prova-pagamento';
+import { conferenciaMatrizSeguraCard } from '../common/conferencia-matriz';
 import { RoutingService } from './routing.service';
 import { buildWhatsappMessage } from './whatsapp-message.util';
 import { pecasDaLoja } from './pecas-por-loja.util';
@@ -28,7 +29,11 @@ import type { LinhaDoPedido } from './pecas-por-loja.util';
  *    - retirada em loja SEM a peça na própria loja (`pickup-transfer`);
  *    - ruptura (`insufficient-stock`) e `pickup-blocked`;
  *    - pedido que já tem reporte de problema;
- *    - qualquer recusa do `confirmRoute` (pagamento sem prova, troca pendente…).
+ *    - qualquer recusa do `confirmRoute` (pagamento sem prova, troca pendente…);
+ *    - pedido do SITE acima de R$ 499 que a matriz ainda não conferiu (29/12,
+ *      chargeback — `common/conferencia-matriz.ts`). Esse nem é simulado: o
+ *      `ConferenciaMatrizService` avisa a matriz no pagamento, e quando ela
+ *      libera na ficha este serviço é chamado de novo (`conferencia-matriz`).
  *  Nesses casos ele deixa uma nota no histórico ("🤖 não aplicada: …") e o
  *  pedido segue pra retaguarda como sempre.
  *
@@ -110,6 +115,14 @@ export class SeparacaoAutomaticaService {
 
     const itens = (order.items ?? []).filter((i: any) => !i.cancelledAt && !ehItemSemEstoque(i));
     if (!itens.length) return this.pular(orderId, rot, 'sem-itens');
+
+    // CONFERÊNCIA DA MATRIZ (29/12): pedido do site acima de R$ 499 espera a
+    // matriz conferir os dados da cliente e o pagamento. Sem nota aqui — quem
+    // escreve "🔒 aguardando conferência" no histórico (uma vez só) e avisa a
+    // matriz é o `ConferenciaMatrizService`, no pagamento.
+    if (await conferenciaMatrizSeguraCard(this.prisma, order)) {
+      return this.pular(orderId, rot, 'aguardando-conferencia-da-matriz');
+    }
 
     // ON pago por "PIX recebido"/"Link externo" não tem prova no gateway: o
     // confirmRoute recusaria igual. Pergunta ANTES, com a frase certa — e a

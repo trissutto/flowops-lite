@@ -5,6 +5,7 @@ import './globals.css';
 import TopBreadcrumb from '@/components/TopBreadcrumb';
 import NewOrderAlert from '@/components/NewOrderAlert';
 import SupplyRequestAlert from '@/components/SupplyRequestAlert';
+import ConferenciaMatrizAlert from '@/components/ConferenciaMatrizAlert';
 import PwaInstallBanner from '@/components/PwaInstallBanner';
 import ServiceWorkerRegister from '@/components/ServiceWorkerRegister';
 import PushSubscriptionManager from '@/components/PushSubscriptionManager';
@@ -82,6 +83,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {children}
         <NewOrderAlert />
         <SupplyRequestAlert />
+        <ConferenciaMatrizAlert />
         <PwaInstallBanner />
         <PushSubscriptionManager />
         <ServiceWorkerRegister />

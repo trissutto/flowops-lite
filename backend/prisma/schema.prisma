@@ -521,6 +521,14 @@ model Order {
   // A matriz confere o extrato na tela Conferência de Vendas e carimba aqui.
   vendaConferidaEm       DateTime? @map("venda_conferida_em")
   vendaConferidaPor      String?   @map("venda_conferida_por")
+  // ── CONFERÊNCIA DA MATRIZ (29/12, ordem do dono — chargeback): pedido do
+  // SITE acima de R$ 499 não vira card de loja enquanto a matriz não conferir
+  // os dados da cliente e o pagamento. `conferidoMatriz*` = quem liberou e
+  // quando; `conferenciaMatrizAvisadaEm` = a matriz já foi avisada (guard
+  // atômico: um aviso só por pedido). Régua em `common/conferencia-matriz.ts`.
+  conferidoMatrizEm          DateTime? @map("conferido_matriz_em")
+  conferidoMatrizPor         String?   @map("conferido_matriz_por")
+  conferenciaMatrizAvisadaEm DateTime? @map("conferencia_matriz_avisada_em")
   // Aviso de rastreio (14/08): pedido dividido despacha um pacote por loja e
   // cada um chama o afterShipped — sem esta trava a cliente receberia um
   // "saiu pra entrega" por pacote. Guard atômico: updateMany com null.

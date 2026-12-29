@@ -46,6 +46,8 @@ describe('LojaOrdersService — cashback no site', () => {
       // Separação automática (25/09): o confirmarPagamento dispara e segue —
       // fora do que este teste mede.
       { disparar: () => undefined } as any,
+      // Conferência da matriz (29/12): idem — avisa e segue.
+      { avisarAoPagar: () => undefined } as any,
     ) as any;
     return { svc, prisma, cashback, queryRawUnsafe, orderUpdate };
   };

@@ -15,6 +15,8 @@ function monta(opts: {
   confirmRetorno?: any;
   /** Linhas relidas do banco depois do confirmRoute (com `assignedStoreId`). */
   linhas?: any[];
+  /** Existe a nota do botão antigo (27/08) no histórico? */
+  notaDeConferencia?: boolean;
 }) {
   const historico: string[] = [];
   const enviados: Array<{ numero: string; texto: string }> = [];
@@ -28,6 +30,7 @@ function monta(opts: {
     // Prova de pagamento do ON (`pedidoOnlineLiberado`): payment sem id de gateway.
     pdvSalePayment: { findMany: jest.fn(async () => [{ details: '{"tipo":"pix"}' }]) },
     orderHistory: {
+      findFirst: jest.fn(async () => (opts.notaDeConferencia ? { id: 'h1' } : null)),
       create: jest.fn(async ({ data }: any) => {
         historico.push(String(data.note));
         return data;
@@ -292,6 +295,76 @@ describe('SeparacaoAutomaticaService — portas', () => {
     expect(t).toContain('(2 peças)');
     expect(t).not.toContain('rastreio');
     expect(t).not.toContain('Rua X');
+  });
+
+  // ── CONFERÊNCIA DA MATRIZ (dono, 29/12 — chargeback): LP acima de R$ 499 espera gente ──
+  describe('pedido do site acima de R$ 499 — a matriz confere antes', () => {
+    const envs = ['CONFERENCIA_MATRIZ', 'CONFERENCIA_MATRIZ_ACIMA_DE'] as const;
+    const antes: Record<string, string | undefined> = {};
+    beforeEach(() => {
+      for (const k of envs) {
+        antes[k] = process.env[k];
+        delete process.env[k];
+      }
+    });
+    afterEach(() => {
+      for (const k of envs) {
+        if (antes[k] === undefined) delete process.env[k];
+        else process.env[k] = antes[k];
+      }
+    });
+
+    it('LP-003197 (R$ 531,71) pago e sem conferência → NÃO simula rota, NÃO cria card, NÃO avisa loja', async () => {
+      const m = monta({ order: pedidoSite({ totalAmount: 531.71 }), preview: previewOk() });
+      await expect(m.svc.tentar('o1', 'pagamento-site')).resolves.toEqual({
+        aplicado: false,
+        motivo: 'aguardando-conferencia-da-matriz',
+      });
+      expect(m.routing.previewRoute).not.toHaveBeenCalled();
+      expect(m.routing.confirmRoute).not.toHaveBeenCalled();
+      expect(m.enviados).toHaveLength(0);
+      // A nota "🔒 aguardando" é do ConferenciaMatrizService (uma vez só) — daqui não sai nada.
+      expect(m.historico).toHaveLength(0);
+    });
+
+    it('a matriz liberou (carimbo) → o MESMO pedido segue sozinho pra loja', async () => {
+      const m = monta({
+        order: pedidoSite({ totalAmount: 531.71, conferidoMatrizEm: new Date(), conferidoMatrizPor: 'Taline' }),
+        preview: previewOk(),
+      });
+      await expect(m.svc.tentar('o1', 'conferencia-matriz')).resolves.toEqual({ aplicado: true, motivo: 'single-store' });
+      expect(m.routing.confirmRoute.mock.calls[0][1].automatico).toMatchObject({ origem: 'conferencia-matriz' });
+      expect(m.enviados).toHaveLength(1);
+    });
+
+    it('conferido pelo botão antigo (nota de 27/08 no histórico) também segue', async () => {
+      const m = monta({ order: pedidoSite({ totalAmount: 531.71 }), preview: previewOk(), notaDeConferencia: true });
+      await expect(m.svc.tentar('o1')).resolves.toEqual({ aplicado: true, motivo: 'single-store' });
+    });
+
+    it('R$ 499,00 cravado e abaixo disso seguem direto — é "acima de"', async () => {
+      for (const totalAmount of [499, 498.99, 199.9]) {
+        const m = monta({ order: pedidoSite({ totalAmount }), preview: previewOk() });
+        await expect(m.svc.tentar('o1')).resolves.toEqual({ aplicado: true, motivo: 'single-store' });
+        expect(m.prisma.orderHistory.findFirst).not.toHaveBeenCalled();
+      }
+    });
+
+    it('R$ 499,01 já espera a matriz', async () => {
+      const m = monta({ order: pedidoSite({ totalAmount: 499.01 }), preview: previewOk() });
+      await expect(m.svc.tentar('o1')).resolves.toMatchObject({ aplicado: false });
+    });
+
+    it('venda online do PDV (ON-) acima de R$ 499 NÃO entra nesta trava — a dela é a prova de pagamento', async () => {
+      const m = monta({ order: pedidoOn({ totalAmount: 900, vendaConferidaEm: new Date() }), preview: previewOk() });
+      await expect(m.svc.tentar('o1', 'venda-online')).resolves.toEqual({ aplicado: true, motivo: 'single-store' });
+    });
+
+    it('CONFERENCIA_MATRIZ=0 desliga a trava', async () => {
+      process.env.CONFERENCIA_MATRIZ = '0';
+      const m = monta({ order: pedidoSite({ totalAmount: 531.71 }), preview: previewOk() });
+      await expect(m.svc.tentar('o1')).resolves.toEqual({ aplicado: true, motivo: 'single-store' });
+    });
   });
 
   it('confirmRoute não persistiu (gatilho duplicado, card já ativo) → sem WhatsApp e sem nota de "enviado"', async () => {

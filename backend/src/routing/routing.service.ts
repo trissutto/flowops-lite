@@ -6,6 +6,7 @@ import { SalesStatsService } from './sales-stats.service';
 import { OrderStatus, PickStatus } from '../common/enums';
 import { ehItemSemEstoque, ehPecaRoteavel } from '../common/item-sem-estoque';
 import { pedidoOnlineLiberado } from '../common/prova-pagamento';
+import { conferenciaMatrizSeguraCard, mensagemDaTravaConferenciaMatriz } from '../common/conferencia-matriz';
 import { diferencaDeTrocaPendente } from '../common/diferenca-troca';
 import { lojasDaRotaPropria } from '../common/rota-propria';
 import { consolidacaoObrigatoria } from '../common/politica-frete';
@@ -498,7 +499,11 @@ export class RoutingService {
      */
     const orderGate = await this.prisma.order.findUnique({
       where: { id: orderId },
-      select: { source: true, status: true, vendaConferidaEm: true, checkoutInfo: true, wcOrderNumber: true } as any,
+      select: {
+        id: true, source: true, status: true, vendaConferidaEm: true, checkoutInfo: true, wcOrderNumber: true,
+        // Conferência da matriz (29/12) — ver a trava logo abaixo.
+        totalAmount: true, conferidoMatrizEm: true, routingResult: true,
+      } as any,
     });
 
     /**
@@ -523,6 +528,28 @@ export class RoutingService {
         `Pedido ${(orderGate as any).wcOrderNumber || orderId} está AGUARDANDO CONFERÊNCIA DE PAGAMENTO — ` +
           `a venda fechou sem prova no gateway (PIX recebido/Link externo). ` +
           `Confira o dinheiro no extrato e carimbe em SITE → Conferência de Vendas; aí a separação libera.`,
+      );
+    }
+
+    /**
+     * TRAVA DA CONFERÊNCIA DA MATRIZ (29/12, ordem do dono — chargeback):
+     * pedido do SITE acima de R$ 499 não vira card enquanto a matriz não
+     * conferir os dados da cliente e o pagamento (`common/conferencia-matriz`).
+     * A separação automática mandava o pedido pra loja segundos depois do
+     * pagamento, e a faixa "confirme os dados com a cliente" (27/08) aparecia
+     * num pedido que já estava sendo separado (LP-003197).
+     *
+     * Vale pra TODOS os gatilhos, pelo mesmo motivo das travas acima. Só no
+     * PRIMEIRO roteamento (`routingResult` vazio): recalcular/trocar loja
+     * apagam os cards ANTES de chegar aqui, e travar ali deixaria um pedido
+     * pago sem card nenhum. `CONFERENCIA_MATRIZ=0` desliga.
+     */
+    if (orderGate && (await conferenciaMatrizSeguraCard(this.prisma, orderGate as any))) {
+      throw new BadRequestException(
+        mensagemDaTravaConferenciaMatriz(
+          String((orderGate as any).wcOrderNumber || orderId),
+          (orderGate as any).totalAmount,
+        ),
       );
     }
 

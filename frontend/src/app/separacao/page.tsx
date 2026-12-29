@@ -112,6 +112,11 @@ interface WcOrderListItem {
   utmCampaign?: string | null;
   /** 🤖 Roteado pela SEPARAÇÃO AUTOMÁTICA (teste do dono, 25/09) — sem clique humano. */
   automatico?: boolean;
+  /**
+   * 🔒 CONFERÊNCIA DA MATRIZ (29/12, chargeback): pedido do site acima do teto.
+   * null = não exige. `seguraCard` = pago, sem conferência e sem card.
+   */
+  conferenciaMatriz?: { pendente: boolean; seguraCard: boolean; teto: number } | null;
   // ── Aba "Em trânsito" ──
   // Último evento conhecido do objeto, lido do cache `rastreio_objetos` (o
   // backend só preenche nessa aba). null = o cron ainda não olhou pra ele —
@@ -333,6 +338,40 @@ function SeparacaoPageInner() {
    * reportado) continua caindo nesta fila. Quem não é admin não vê o botão
    * (a rota responde 403 e `autoSep` fica null).
    */
+  /**
+   * 🔒 FILA DA CONFERÊNCIA DA MATRIZ (29/12, ordem do dono — chargeback).
+   * Pedido do site acima de R$ 499 NÃO vai pra loja antes de a matriz
+   * conferir os dados da cliente e o pagamento. Esta fila é o que está
+   * parado esperando — fica no topo, em qualquer aba, e se atualiza sozinha
+   * (socket + a cada minuto). Quem não é matriz recebe a fila vazia.
+   */
+  const [filaConferencia, setFilaConferencia] = useState<{
+    teto: number;
+    pedidos: Array<{ wcOrderId: number; number: string; total: number; customerName: string; pagoEm: string | null; pagamento: string | null }>;
+  }>({ teto: 499, pedidos: [] });
+  useEffect(() => {
+    let vivo = true;
+    const carregar = () =>
+      api<{ ligada: boolean; teto: number; pedidos: any[] }>('/orders/conferencia-matriz/pendentes')
+        .then((r) => {
+          if (vivo) setFilaConferencia({ teto: Number(r?.teto) || 499, pedidos: Array.isArray(r?.pedidos) ? r.pedidos : [] });
+        })
+        .catch(() => {
+          /* a lista de baixo continua marcando a linha — a fila é atalho */
+        });
+    carregar();
+    const t = setInterval(carregar, 60_000);
+    const sock = getSocket();
+    sock.on('conferencia-matriz:pendente', carregar);
+    sock.on('conferencia-matriz:liberado', carregar);
+    return () => {
+      vivo = false;
+      clearInterval(t);
+      sock.off('conferencia-matriz:pendente', carregar);
+      sock.off('conferencia-matriz:liberado', carregar);
+    };
+  }, []);
+
   const [autoSep, setAutoSep] = useState<{ on: boolean } | null>(null);
   const [autoSepBusy, setAutoSepBusy] = useState(false);
   useEffect(() => {
@@ -1397,6 +1436,39 @@ function SeparacaoPageInner() {
         )
       ) : (
       <>
+      {/* 🔒 CONFERÊNCIA DA MATRIZ (29/12) — o que está parado esperando a
+          matriz. Vem antes de tudo: enquanto ninguém confere, a cliente pagou
+          e nenhuma loja sabe do pedido. */}
+      {filaConferencia.pedidos.length > 0 && (
+        <div className="mb-4 rounded-card border border-crit/40 bg-crit-soft px-4 py-3">
+          <div className="text-[13px] font-bold text-crit">
+            🔒 {filaConferencia.pedidos.length === 1
+              ? '1 pedido do site'
+              : `${filaConferencia.pedidos.length} pedidos do site`}{' '}
+            acima de {fmtMoney(String(filaConferencia.teto))} aguardando conferência da matriz
+          </div>
+          <div className="mt-0.5 text-[12px] text-ink-soft">
+            Nenhuma loja recebeu {filaConferencia.pedidos.length === 1 ? 'este pedido' : 'estes pedidos'}. Abra, confira os
+            dados da cliente e o pagamento e libere — só então o card vai pra separação.
+          </div>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {filaConferencia.pedidos.map((f) => (
+              <Link
+                key={f.wcOrderId}
+                href={`/pedidos/wc/${f.wcOrderId}`}
+                className="inline-flex items-center gap-1.5 rounded-field border border-line bg-surface px-3 py-1.5 text-[12px] font-semibold text-ink hover:bg-surface-2"
+                title="Abrir o pedido pra conferir e liberar"
+              >
+                <span className="font-mono">#{f.number}</span>
+                <span className="tabular-nums">{fmtMoney(String(f.total))}</span>
+                {f.customerName && <span className="font-normal text-ink-soft">{f.customerName.split(' ')[0]}</span>}
+                {f.pagamento && <span className="font-normal text-ink-soft">· {f.pagamento}</span>}
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Busca */}
       <form
         onSubmit={(e) => {
@@ -1925,14 +1997,25 @@ function SeparacaoPageInner() {
                       "Concluídos" o aviso seria alarme velho. */}
                   <Td align="right" num className="font-semibold">
                     {fmtMoney(o.total)}
-                    {abaDeFila && Number(o.total || 0) > 499.99 && (
+                    {/* 🔒 29/12: no pedido do SITE quem fala é o backend
+                        (`conferenciaMatriz`) — segurando o card, só faltando
+                        conferir, ou já conferido (aí a linha se cala). Outras
+                        origens seguem com o aviso de 27/08. */}
+                    {abaDeFila && o.conferenciaMatriz?.seguraCard ? (
+                      <span
+                        className="mt-0.5 block text-[11px] font-bold text-crit"
+                        title="Pedido do site acima do teto: nenhuma loja recebe o card até a matriz conferir os dados da cliente e o pagamento"
+                      >
+                        🔒 aguardando conferência
+                      </span>
+                    ) : abaDeFila && (o.conferenciaMatriz ? o.conferenciaMatriz.pendente : Number(o.total || 0) > 499.99) ? (
                       <span
                         className="mt-0.5 block text-[11px] font-semibold text-warn"
-                        title="Pedido acima de R$ 499,99: confirme os dados com a cliente antes de mandar separar"
+                        title="Pedido de valor alto: confirme os dados com a cliente antes de mandar separar"
                       >
                         conferir com a cliente
                       </span>
-                    )}
+                    ) : null}
                   </Td>
 
                   <Td align="right">
@@ -1970,6 +2053,17 @@ function SeparacaoPageInner() {
                           {isRecalculating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
                           Recalcular
                         </button>
+                      ) : o.conferenciaMatriz?.seguraCard ? (
+                        /* 🔒 Segurado pela conferência da matriz (29/12): "Enviar
+                           separação" aqui só bateria na recusa do servidor. A
+                           ação certa é abrir, conferir e liberar. */
+                        <Link
+                          href={`/pedidos/wc/${o.id}`}
+                          className="inline-flex items-center gap-1.5 rounded-field bg-crit px-3 py-1.5 text-[12px] font-semibold text-white hover:opacity-90"
+                          title="Abrir o pedido, conferir os dados da cliente e o pagamento e liberar a separação"
+                        >
+                          Conferir e liberar
+                        </Link>
                       ) : p && p.success && p.groups.length === 1 ? (
                         <button
                           onClick={() => dispararWhatsapp(o.id, p.groups[0])}

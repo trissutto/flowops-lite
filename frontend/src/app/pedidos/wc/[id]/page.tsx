@@ -205,6 +205,32 @@ interface WcOrderDetail {
    */
   pago?: boolean;
   paidAt?: string | null;
+  /**
+   * 🔒 CONFERÊNCIA DA MATRIZ (29/12, chargeback): pedido do site acima do teto
+   * só vira card depois que a matriz confere. Só o pedido nativo manda.
+   * `seguraCard` = pago, sem conferência e sem card — nenhuma loja recebeu.
+   */
+  conferenciaMatriz?: {
+    exige: boolean;
+    teto: number;
+    conferidoEm: string | null;
+    conferidoPor: string | null;
+    pendente: boolean;
+    seguraCard: boolean;
+    pagamento?: {
+      metodo: string | null;
+      gateway: string | null;
+      parcelas: number | null;
+      pagoEm: string | null;
+      cartao: {
+        bandeira: string | null;
+        ultimos4: string | null;
+        titular: string | null;
+        antifraude: string | null;
+        titularDifere: boolean;
+      } | null;
+    };
+  } | null;
   /** true = pedido nativo (item no Postgres) → a tabela de itens mostra "Trocar". */
   canEditItems?: boolean;
 }
@@ -790,27 +816,38 @@ export default function PedidoDetailPage() {
       .catch(() => setRaiox(null));
   };
 
-  // ── VERIFICAÇÃO MANUAL DO PEDIDO CARO (27/08) ───────────────────────────
-  // Registra no histórico QUEM falou com a cliente. Nota (não status): o
-  // pedido não muda de fase por causa da conferência, e a linha do tempo já
-  // lê `orderHistory` — então o carimbo sobrevive ao F5 sem tabela nova.
+  // ── CONFERÊNCIA DA MATRIZ DO PEDIDO CARO (27/08 → 29/12) ────────────────
+  // Até 29/12 isto gravava só uma NOTA no histórico — e a separação
+  // automática mandava o pedido pra loja antes de alguém ler a faixa. Agora
+  // o servidor SEGURA o card do pedido do site acima do teto, e é este
+  // clique que libera: carimba quem conferiu e, com a automática ligada, o
+  // pedido segue pra loja na hora (a resposta diz se seguiu).
   const [conferindo, setConferindo] = useState(false);
   async function marcarConferido() {
     if (!wcId) return;
+    const estavaSegurando = !!order?.conferenciaMatriz?.seguraCard;
     setConferindo(true);
     try {
-      await api(`/orders/wc/${wcId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          addNote: {
-            text: 'VERIFICACAO MANUAL: falei com a cliente e confirmei os dados do pedido.',
-            notifyCustomer: false,
-          },
-        }),
-      });
-      setFlash('Verificação registrada no histórico do pedido.');
-      setTimeout(() => setFlash(null), 6000);
+      const r = await api<{
+        ok: boolean;
+        separacao?: { automatica: boolean; aplicado: boolean; motivo: string };
+      }>(`/orders/wc/${wcId}/conferencia-matriz`, { method: 'POST' });
+      const sep = r?.separacao;
+      setFlash(
+        !estavaSegurando
+          ? 'Conferência registrada no histórico do pedido.'
+          : sep?.aplicado
+            ? 'Conferência registrada — pedido LIBERADO e enviado pra loja pela separação automática.'
+            : sep?.automatica
+              ? `Conferência registrada e pedido liberado. A separação automática não fechou sozinha (${sep.motivo}) — use "Gerar separação" aqui embaixo.`
+              : 'Conferência registrada e pedido liberado — use "Gerar separação" pra mandar pra loja.',
+      );
+      setTimeout(() => setFlash(null), 12000);
+      void load();
       loadRaiox();
+      api<typeof liveStatus>(`/pick-orders/by-wc/${wcId}`)
+        .then((data) => setLiveStatus(Array.isArray(data) ? data : []))
+        .catch(() => {});
     } catch (e: any) {
       setError(e?.message || 'Não deu pra registrar a verificação.');
     } finally {
@@ -2345,8 +2382,46 @@ export default function PedidoDetailPage() {
    */
   const TETO_SEM_CONFERIR = 499.99;
   const MARCA_CONFERIDO = 'VERIFICACAO MANUAL';
-  const precisaConferir = Number(order.total || 0) > TETO_SEM_CONFERIR;
   const conferidoEvento = raiox?.eventos.find((ev) => (ev.detalhe || '').includes(MARCA_CONFERIDO)) ?? null;
+  /**
+   * 🔒 CONFERÊNCIA DA MATRIZ (29/12, ordem do dono — chargeback). No pedido do
+   * SITE acima do teto a faixa deixou de ser aviso: o servidor SEGURA o card
+   * até a matriz conferir os dados da cliente e o pagamento. Quem diz se
+   * exige, o teto e se está segurando é o backend (`conferenciaMatriz`) — a
+   * tela não refaz a conta. Pedido de outra origem (ON-, live) continua com
+   * o aviso de 27/08, que não trava nada.
+   */
+  const cm = order.conferenciaMatriz ?? null;
+  const precisaConferir = cm?.exige || Number(order.total || 0) > TETO_SEM_CONFERIR;
+  const conferenciaFeita = !!cm?.conferidoEm || !!conferidoEvento;
+  const conferenciaSegurando = !!cm?.seguraCard && !conferenciaFeita;
+  const tetoDaConferencia = fmtMoney(cm?.exige ? cm.teto : TETO_SEM_CONFERIR);
+  const conferidoPorQuem = cm?.conferidoPor || conferidoEvento?.quem || 'sem autor';
+  const conferidoQuando = cm?.conferidoEm || conferidoEvento?.em || null;
+  const pagamentoDaConferencia = (() => {
+    const pg = cm?.pagamento;
+    if (!pg) return null;
+    const partes: string[] = [];
+    if (pg.metodo === 'pix') partes.push('PIX');
+    else if (pg.metodo === 'cartao') {
+      const c = pg.cartao;
+      partes.push(
+        ['Cartão', c?.bandeira ? String(c.bandeira).toUpperCase() : null, c?.ultimos4 ? `final ${c.ultimos4}` : null]
+          .filter(Boolean)
+          .join(' '),
+      );
+      if (pg.parcelas) partes.push(`${pg.parcelas}x`);
+      if (c?.titular) partes.push(`titular ${c.titular}`);
+      if (c?.antifraude) partes.push(`antifraude: ${c.antifraude}`);
+    } else if (pg.metodo) partes.push(String(pg.metodo));
+    if (pg.gateway) partes.push(pg.gateway === 'pagbank' ? 'PagBank' : pg.gateway === 'pagarme' ? 'Pagar.me' : String(pg.gateway));
+    if (pg.pagoEm) {
+      partes.push(
+        `pago em ${new Date(pg.pagoEm).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}`,
+      );
+    }
+    return partes.length ? { texto: partes.join(' · '), titularDifere: !!pg.cartao?.titularDifere } : null;
+  })();
   /**
    * 🤖 SEPARAÇÃO AUTOMÁTICA (teste do dono, 25/09): a máquina roteou este
    * pedido sem clique humano e deixou a nota no histórico. A tela diz isso
@@ -2536,20 +2611,44 @@ export default function PedidoDetailPage() {
       {precisaConferir && (
         <div
           className={`mb-4 rounded-card border px-4 py-3 ${
-            conferidoEvento ? 'border-ok/30 bg-ok-soft' : 'border-warn/40 bg-warn-soft'
+            conferenciaFeita
+              ? 'border-ok/30 bg-ok-soft'
+              : conferenciaSegurando
+                ? 'border-crit/40 bg-crit-soft'
+                : 'border-warn/40 bg-warn-soft'
           }`}
         >
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-            <span className={`text-[13px] font-bold ${conferidoEvento ? 'text-ok' : 'text-warn'}`}>
-              {conferidoEvento ? 'Dados confirmados com a cliente' : 'Pedido acima de R$ 499,99 — confirme os dados com a cliente'}
+            <span
+              className={`text-[13px] font-bold ${
+                conferenciaFeita ? 'text-ok' : conferenciaSegurando ? 'text-crit' : 'text-warn'
+              }`}
+            >
+              {conferenciaFeita
+                ? cm?.exige
+                  ? 'Dados da cliente e pagamento conferidos pela matriz'
+                  : 'Dados confirmados com a cliente'
+                : conferenciaSegurando
+                  ? '🔒 AGUARDANDO CONFERÊNCIA DA MATRIZ — nenhuma loja recebeu este pedido'
+                  : `Pedido acima de ${tetoDaConferencia} — confirme os dados com a cliente`}
             </span>
             <span className="text-[12px] text-ink-soft">
-              {conferidoEvento ? (
+              {conferenciaFeita ? (
                 <>
-                  por <b>{conferidoEvento.quem || 'sem autor'}</b> em{' '}
-                  {new Date(conferidoEvento.em).toLocaleString('pt-BR', {
-                    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
-                  })}
+                  por <b>{conferidoPorQuem}</b>
+                  {conferidoQuando && (
+                    <>
+                      {' '}em{' '}
+                      {new Date(conferidoQuando).toLocaleString('pt-BR', {
+                        day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
+                      })}
+                    </>
+                  )}
+                </>
+              ) : conferenciaSegurando ? (
+                <>
+                  {fmtMoney(order.total)} · pedido do site acima de {tetoDaConferencia}: confira os dados da cliente e o
+                  pagamento. O card só vai pra loja depois que você liberar.
                 </>
               ) : (
                 <>
@@ -2557,7 +2656,7 @@ export default function PedidoDetailPage() {
                 </>
               )}
             </span>
-            {!conferidoEvento && (
+            {!conferenciaFeita && (
               <div className="ml-auto flex flex-wrap items-center gap-2">
                 {order.billing?.phone && (
                   <a
@@ -2574,13 +2673,35 @@ export default function PedidoDetailPage() {
                   onClick={marcarConferido}
                   disabled={conferindo}
                   className="rounded-field bg-action px-3 py-1.5 text-[12px] font-semibold text-action-ink hover:opacity-90 disabled:opacity-60"
-                  title="Registra no histórico do pedido que você falou com a cliente e conferiu os dados"
+                  title={
+                    conferenciaSegurando
+                      ? 'Registra quem conferiu os dados da cliente e o pagamento e LIBERA o pedido pra separação'
+                      : 'Registra no histórico do pedido que você falou com a cliente e conferiu os dados'
+                  }
                 >
-                  {conferindo ? 'Registrando…' : 'Falei com a cliente e confirmei'}
+                  {conferindo
+                    ? 'Registrando…'
+                    : conferenciaSegurando
+                      ? 'Conferi — liberar separação'
+                      : 'Falei com a cliente e confirmei'}
                 </button>
               </div>
             )}
           </div>
+          {/* O PAGAMENTO, pra conferir sem sair da tela: forma, gateway, hora e,
+              no cartão, o TITULAR — nome diferente do da cliente é o sinal de
+              fraude mais barato que existe. */}
+          {!conferenciaFeita && pagamentoDaConferencia && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink">
+              <span className="font-semibold">Pagamento:</span>
+              <span>{pagamentoDaConferencia.texto}</span>
+              {pagamentoDaConferencia.titularDifere && (
+                <span className="rounded-field bg-crit px-2 py-0.5 text-[11px] font-bold text-white">
+                  titular do cartão diferente do nome da cliente
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -3486,13 +3607,28 @@ export default function PedidoDetailPage() {
           </h3>
           <button
             onClick={loadSeparation}
-            disabled={sepLoading}
+            disabled={sepLoading || conferenciaSegurando}
+            title={
+              conferenciaSegurando
+                ? 'Aguardando conferência da matriz — libere na faixa do topo da tela primeiro'
+                : undefined
+            }
             className="px-4 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700 text-sm disabled:opacity-50 flex items-center gap-2"
           >
             {sepLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
             {separation ? 'Recalcular separação' : liveStatus.length > 0 ? 'Recalcular separação' : 'Gerar separação'}
           </button>
         </div>
+
+        {/* 🔒 Conferência da matriz (29/12) — o backend recusa mesmo; o aviso
+            diz ONDE destravar em vez de deixar a pessoa bater no erro. */}
+        {conferenciaSegurando && (
+          <div className="mb-3 rounded-card border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px] text-ink">
+            <b className="text-crit">Separação segurada.</b> Pedido do site acima de {tetoDaConferencia}: a matriz confere os dados
+            da cliente e o pagamento antes de qualquer loja receber o card. Use <b>“Conferi — liberar separação”</b> na
+            faixa do topo.
+          </div>
+        )}
 
         {/* Trava da troca — o backend recusa mesmo; o aviso existe pra pessoa
             entender ANTES de clicar e ir cobrar a cliente (ou liberar sem

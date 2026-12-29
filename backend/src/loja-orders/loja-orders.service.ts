@@ -22,6 +22,7 @@ import { RetiradaCoberturaService } from './retirada-cobertura.service';
 import { CoberturaRetirada, coberturaDaLoja, diasUteisRetiradaTransferencia } from '../common/retirada-prazo';
 // SEPARAÇÃO AUTOMÁTICA (25/09): o pedido pago roteia sozinho (teste do dono).
 import { SeparacaoAutomaticaService } from '../routing/separacao-automatica.service';
+import { ConferenciaMatrizService } from '../routing/conferencia-matriz.service';
 
 /**
  * PEDIDO DO E-COMMERCE NOVO (sprint 011).
@@ -384,6 +385,8 @@ export class LojaOrdersService implements OnModuleInit {
     private readonly retiradaCobertura: RetiradaCoberturaService,
     private readonly cashback: CashbackService,
     private readonly separacaoAutomatica: SeparacaoAutomaticaService,
+    // Pedido acima de R$ 499: a matriz é avisada ANTES de qualquer loja (29/12).
+    private readonly conferenciaMatriz: ConferenciaMatrizService,
   ) {}
 
   /**
@@ -3134,6 +3137,15 @@ export class LojaOrdersService implements OnModuleInit {
      * a máquina não resolve (retirada sem peça na loja, ruptura, reporte)
      * fica pra retaguarda, com a razão no histórico.
      */
+    /**
+     * CONFERÊNCIA DA MATRIZ (29/12, ordem do dono — chargeback). Pedido acima
+     * de R$ 499 NÃO vai pra loja: a matriz é avisada primeiro (toast, push,
+     * WhatsApp, nota no histórico) e o card só nasce depois que ela confere
+     * os dados da cliente e o pagamento. A automática logo abaixo lê a MESMA
+     * régua e pula esse pedido. Fire-and-forget, como os vizinhos.
+     */
+    this.conferenciaMatriz.avisarAoPagar(order.id);
+
     this.separacaoAutomatica.disparar(order.id, 'pagamento-site');
 
     return { ok: true };

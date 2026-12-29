@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, NotFoundException, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, ForbiddenException, Get, NotFoundException, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { startOfDayBR } from '../lib/date-br';
 import { OrdersService } from './orders.service';
 import { JwtAuthGuard } from '../auth/jwt.guard';
@@ -42,6 +42,13 @@ import { PickOrdersService } from '../pick-orders/pick-orders.service';
 import { TrocaPecaService } from './troca-peca.service';
 import { LinhaDoTempoService } from './linha-do-tempo.service';
 import { routingFoiAutomatico } from '../common/separacao-automatica-tag';
+import {
+  MARCA_CONFERENCIA_MATRIZ,
+  exigeConferenciaMatriz,
+  situacaoConferenciaMatriz,
+} from '../common/conferencia-matriz';
+import { ConferenciaMatrizService } from '../routing/conferencia-matriz.service';
+import { SeparacaoAutomaticaService } from '../routing/separacao-automatica.service';
 import { WincredCatalogService } from '../wincred-mirror/wincred-catalog.service';
 import { extractAttribution, extractAttributionRaw } from '../woocommerce/attribution.util';
 import { montarCascataAtribuicao, EntradaAtribuicao } from './atribuicao-cascata.util';
@@ -348,6 +355,10 @@ export class OrdersController {
     // Fechamento do pedido quando a ÚLTIMA pendência é uma peça cancelada
     // aqui na ficha (26/09) — a mesma porta que o card postado usa.
     private readonly pickOrders: PickOrdersService,
+    // CONFERÊNCIA DA MATRIZ (29/12): pedido do site acima de R$ 499 só vira
+    // card depois que a matriz confere — e, liberado, segue pela automática.
+    private readonly conferenciaMatriz: ConferenciaMatrizService,
+    private readonly separacaoAutomatica: SeparacaoAutomaticaService,
   ) {}
 
   /**
@@ -986,6 +997,21 @@ export class OrdersController {
           for (const r of objetos) eventos.set(r.codigo, r);
         }
       }
+      // CONFERÊNCIA DA MATRIZ (29/12): a linha diz se o pedido está SEGURO
+      // esperando a matriz. A nota do botão antigo (27/08) vale como
+      // conferência — uma consulta só, e só pros pedidos acima do teto que
+      // ainda não têm o carimbo novo.
+      const semCarimboDaMatriz: string[] = liveOrders
+        .filter((o: any) => exigeConferenciaMatriz(o) && !o.conferidoMatrizEm)
+        .map((o: any) => o.id);
+      const conferidoPorNota = new Set<string>();
+      if (semCarimboDaMatriz.length) {
+        const notas: any[] = await (this.prisma as any).orderHistory.findMany({
+          where: { orderId: { in: semCarimboDaMatriz }, note: { contains: MARCA_CONFERENCIA_MATRIZ } },
+          select: { orderId: true },
+        });
+        for (const n of notas) conferidoPorNota.add(n.orderId);
+      }
       liveRows = liveOrders.map((o: any) => {
         const pickOrders = (o.pickOrders || []).map((p: any) => ({
           storeCode: p.store?.code ?? null,
@@ -1084,6 +1110,12 @@ export class OrdersController {
           // 🤖 TAG da separação automática (dono, 25/09): roteado pela
           // máquina, sem clique humano — a lista mostra o chip.
           automatico: routingFoiAutomatico(o.routingResult),
+          // 🔒 CONFERÊNCIA DA MATRIZ (29/12): null = pedido que não exige.
+          // `seguraCard` = pago, acima do teto, sem conferência e sem card.
+          conferenciaMatriz: (() => {
+            const s = situacaoConferenciaMatriz(o, { notaLegada: conferidoPorNota.has(o.id) });
+            return s.exige ? { pendente: s.pendente, seguraCard: s.seguraCard && !!o.paidAt, teto: s.teto } : null;
+          })(),
           origem:
             o.source === 'ecommerce'
               ? 'Site (novo)'
@@ -1975,8 +2007,70 @@ export class OrdersController {
        */
       pago: pedidoPago(pedido),
       paidAt: pedido.paidAt?.toISOString?.() ?? null,
+      // 🔒 CONFERÊNCIA DA MATRIZ (29/12) — o retrato que a faixa do topo lê.
+      conferenciaMatriz: await this.retratoConferenciaMatriz(pedido, pi),
       // Item vive no Postgres → a tela pode oferecer "Trocar" por item.
       canEditItems: true,
+    };
+  }
+
+  /**
+   * CONFERÊNCIA DA MATRIZ (29/12, ordem do dono — chargeback): o que a ficha
+   * precisa pra matriz conferir "os dados da cliente e do pagamento" sem sair
+   * da tela. Além da situação (exige? conferido por quem? segura o card?),
+   * leva o que o gateway devolveu da cobrança — forma, parcelas e, no cartão,
+   * bandeira, final e TITULAR. Titular diferente do nome da cliente é o sinal
+   * mais barato de fraude que existe; a tela destaca.
+   */
+  private async retratoConferenciaMatriz(pedido: any, pi: any) {
+    const semNota = situacaoConferenciaMatriz(pedido);
+    let notaLegada = false;
+    if (semNota.pendente) {
+      const nota = await (this.prisma as any).orderHistory.findFirst({
+        where: { orderId: pedido.id, note: { contains: MARCA_CONFERENCIA_MATRIZ } },
+        select: { id: true },
+      });
+      notaLegada = !!nota;
+    }
+    const s = situacaoConferenciaMatriz(pedido, { notaLegada });
+    const t = pi?.transacao ?? null;
+    const soLetras = (v: any) =>
+      String(v ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toUpperCase()
+        .replace(/[^A-Z ]/g, ' ')
+        .split(/\s+/)
+        .filter((p) => p.length > 1);
+    const titular = soLetras(t?.titular);
+    const cliente = soLetras(pedido.customerName);
+    // "Difere" = primeiro nome diferente E nenhum sobrenome em comum. Cartão
+    // encurta nome ("KAREN S MONTEIRO") — comparar a string inteira gritaria
+    // em todo pedido.
+    const titularDifere =
+      titular.length > 0 &&
+      cliente.length > 0 &&
+      titular[0] !== cliente[0] &&
+      !titular.slice(1).some((p) => cliente.slice(1).includes(p));
+    return {
+      ...s,
+      // Só segura card de pedido PAGO — antes disso quem segura é o pagamento.
+      seguraCard: s.seguraCard && !!pedido.paidAt,
+      pagamento: {
+        metodo: pi?.method === 'card' ? 'cartao' : pi?.method === 'pix' ? 'pix' : pi?.method ?? null,
+        gateway: pi?.gateway ?? null,
+        parcelas: Number(pi?.installments) || null,
+        pagoEm: pedido.paidAt?.toISOString?.() ?? null,
+        cartao: t
+          ? {
+              bandeira: t.bandeira ?? null,
+              ultimos4: t.ultimos4 ?? null,
+              titular: t.titular ?? null,
+              antifraude: t.antifraudeStatus ?? null,
+              titularDifere,
+            }
+          : null,
+      },
     };
   }
 
@@ -2334,6 +2428,55 @@ export class OrdersController {
     });
   }
 
+  /**
+   * CONFERÊNCIA DA MATRIZ — a fila (29/12). Pedido do site pago, acima do
+   * teto, sem conferência e sem card. Só a matriz lê (tem nome de cliente).
+   */
+  @Get('conferencia-matriz/pendentes')
+  async conferenciaMatrizPendentes(@Req() req: any) {
+    if (!podeDestravar(req?.user?.role)) return { ligada: false, teto: 0, pedidos: [] };
+    return this.conferenciaMatriz.pendentes();
+  }
+
+  /**
+   * CONFERÊNCIA DA MATRIZ — LIBERAR (29/12, ordem do dono — chargeback).
+   * POST /orders/wc/:wcId/conferencia-matriz
+   *
+   * A matriz conferiu os dados da cliente e o pagamento: carimba quem e
+   * quando e destrava o card. Com a separação automática ligada o pedido
+   * segue pra loja NA HORA (a resposta diz pra onde, ou por que a máquina
+   * não fechou); desligada, fica na fila pro "Gerar separação" de sempre.
+   */
+  @Post('wc/:wcId/conferencia-matriz')
+  async conferenciaMatrizLiberar(@Param('wcId') wcId: string, @Req() req: any) {
+    if (!podeDestravar(req?.user?.role)) {
+      throw new ForbiddenException('Só a matriz (admin/operator) confere e libera pedido acima do teto.');
+    }
+    const local = await (this.prisma as any).order.findUnique({
+      where: { wcOrderId: Number(wcId) },
+      select: { id: true },
+    });
+    if (!local) throw new NotFoundException('Pedido não encontrado.');
+    const r = await this.conferenciaMatriz.liberar(local.id, this.atorDoRequest(req));
+    return { ...r, separacao: await this.seguirDepoisDaConferencia(local.id) };
+  }
+
+  /**
+   * Liberado → segue pra separação. Nunca lança: a conferência já está
+   * carimbada, e falha aqui só quer dizer "gere a separação na mão".
+   */
+  private async seguirDepoisDaConferencia(orderId: string): Promise<{ automatica: boolean; aplicado: boolean; motivo: string }> {
+    try {
+      if (!(await this.separacaoAutomatica.ligada())) {
+        return { automatica: false, aplicado: false, motivo: 'desligada' };
+      }
+      const t = await this.separacaoAutomatica.tentar(orderId, 'conferencia-matriz');
+      return { automatica: true, aplicado: !!t.aplicado, motivo: t.motivo };
+    } catch (e: any) {
+      return { automatica: true, aplicado: false, motivo: e?.message || 'erro na separação automática' };
+    }
+  }
+
   @Patch('wc/:wcId')
   async wcUpdate(
     @Param('wcId') wcId: string,
@@ -2513,7 +2656,16 @@ export class OrdersController {
       }
       // Nota vira histórico local; status já foi aplicado pelo confirmRoute
       // (processing→separating). Nada de WooCommerce.
-      if (body.addNote?.text?.trim()) {
+      // TELA VELHA (aba sem hard-refresh): o botão de 27/08 manda a
+      // conferência como NOTA. Vira a liberação de verdade — carimbo, nota
+      // assinada e separação automática — em vez de uma nota que ninguém lê.
+      if (body.addNote?.text?.includes(MARCA_CONFERENCIA_MATRIZ)) {
+        if (!podeDestravar(req?.user?.role)) {
+          throw new ForbiddenException('Só a matriz (admin/operator) confere e libera pedido acima do teto.');
+        }
+        await this.conferenciaMatriz.liberar(localForSource!.id, ator);
+        await this.seguirDepoisDaConferencia(localForSource!.id);
+      } else if (body.addNote?.text?.trim()) {
         await (this.prisma as any).orderHistory
           .create({
             data: {

@@ -43,6 +43,8 @@ describe('LojaOrdersService — retentativa recobra o mesmo pedido', () => {
       {} as any, {} as any, {} as any, {} as any, {} as any,
       // e a separação automática (25/09) — fire-and-forget no pagamento.
       { disparar: () => undefined } as any,
+      // e a conferência da matriz (29/12) — avisa a matriz no pedido acima de R$ 499.
+      { avisarAoPagar: () => undefined } as any,
     );
 
   const prismaMock = (over: any = {}) => ({
